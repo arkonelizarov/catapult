@@ -40,7 +40,8 @@ final class AppModel: ObservableObject {
     @Published var isWindowOpen = false {
         didSet {
             lastUsed = .now
-            if isWindowOpen { readLoginItem() } else { isRecording = false }
+            readLoginItem()
+            if !isWindowOpen { isRecording = false }
         }
     }
     private var lastUsed = ContinuousClock.now
@@ -57,6 +58,9 @@ final class AppModel: ObservableObject {
     private var node: Node?
     private var answer: CheckedContinuation<String?, Never>?
     private let updater: Updater
+    private let login = LoginHandover(defaults: .standard, isOn: { SMAppService.mainApp.status == .enabled },
+                                      isListed: { [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) },
+                                      register: { try SMAppService.mainApp.register() }, unregister: { try SMAppService.mainApp.unregister() })
 
     init() {
         autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
@@ -68,11 +72,14 @@ final class AppModel: ObservableObject {
 
     func start() {
         if UserDefaults.standard.bool(forKey: "started") {
-            readLoginItem()
+            // An update to the renamed Catapult may have been cut off.
+            takeLoginBack()
         } else {
             UserDefaults.standard.set(true, forKey: "started")
             updateLoginItem()
         }
+        updater.onRename = { [weak self] in self?.login.leave() }
+        updater.onRenameFailed = { [weak self] in self?.takeLoginBack() }
         updater.onNote = { [weak self] in self?.updateNote = $0 }
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false },
                       canRestart: { [weak self] in self?.isUnused ?? false })
@@ -278,7 +285,13 @@ final class AppModel: ObservableObject {
         transfers.append(transfer)
     }
 
+    private func takeLoginBack() {
+        if !login.takeBack() { message = "Could not change Auto-launch." }
+        readLoginItem()
+    }
+
     private func readLoginItem() {
+        login.remember()
         let isOn = SMAppService.mainApp.status == .enabled
         if autoLaunch != isOn { autoLaunch = isOn }
     }

@@ -40,4 +40,23 @@ import Testing
             #expect(Release.version(of: app) == Version(version) && Release.identifier(of: app) == "a.b")
         }
     }
+
+    /// The second check takes a moment, and a transfer may begin or auto-update be turned off during it.
+    @Test @MainActor func looksAgainAfterTheSecondCheck() async throws {
+        var isEnabled = true, isUnused = false, checks = 0, installs = 0
+        func run(_ during: @escaping @MainActor () -> Void) async throws {
+            try await Update.whenUnused(isEnabled: { isEnabled }, canRestart: { defer { isUnused = true }; return isUnused }, pause: .milliseconds(1),
+                                        check: { checks += 1; during() }, install: { installs += 1 })
+        }
+        try await run { if checks == 1 { isUnused = false } }
+        #expect(checks == 2 && installs == 1)
+        try await run { isEnabled = false }
+        #expect(checks == 3 && installs == 1)
+        // Nothing is installed if the second check fails.
+        isEnabled = true
+        await #expect(throws: CatapultError.self) {
+            try await Update.whenUnused(isEnabled: { true }, canRestart: { true }, check: { throw CatapultError.badData }, install: { installs += 1 })
+        }
+        #expect(installs == 1)
+    }
 }
