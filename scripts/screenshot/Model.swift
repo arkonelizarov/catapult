@@ -1,25 +1,33 @@
 // A stand-in for AppModel with example Macs, so the real window can be drawn without starting the app.
 import AppKit
 
+struct PairRequest: Equatable { let name: String }
 struct PINShown: Equatable { let transfer = UUID(); let name: String; let pin: String }
 struct PINAsked: Equatable { let id = UUID(); let name: String; let isRetry: Bool }
 
 @MainActor final class AppModel: ObservableObject {
     var rows: [Row]
+    var pairRequest: PairRequest?
     var pinShown: PINShown?
     var pinAsked: PINAsked?
     var waiting: [URL] = []
     var message: String?
+    var isNetworkDenied = false
     var updateNote: String?
     @Published var autoLaunch = true
     @Published var autoUpdate = true
 
-    init(_ rows: [Row], pinShown: PINShown? = nil, pinAsked: PINAsked? = nil) {
+    init(_ rows: [Row], pinShown: PINShown? = nil, pinAsked: PINAsked? = nil, pairRequest: PairRequest? = nil,
+         isNetworkDenied: Bool = false, message: String? = nil) {
         self.rows = rows
         self.pinShown = pinShown
         self.pinAsked = pinAsked
+        self.pairRequest = pairRequest
+        self.isNetworkDenied = isNetworkDenied
+        self.message = message
     }
 
+    func answer(_ request: PairRequest, allow: Bool) {}
     func enter(_ pin: String?) {}
     func openFolder() {}
     func changeFolder() {}

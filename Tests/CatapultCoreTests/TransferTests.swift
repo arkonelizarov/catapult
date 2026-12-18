@@ -54,9 +54,16 @@ private final class Mac: @unchecked Sendable {
     var inboxNames: [String] { (try? FileManager.default.contentsOfDirectory(atPath: inboxFolder.path).sorted()) ?? [] }
     func received(_ path: String) throws -> Data { try Data(contentsOf: inboxFolder.appending(path: path)) }
 
-    /// Waits for the next PIN.
+    /// Waits until another Mac wants to pair.
+    func request() async -> UUID? {
+        while let event = await events.next() { if case .wantsToPair = event.step { return event.transfer } }
+        return nil
+    }
+
+    /// Lets the other Mac pair and waits for the next PIN.
     func pin() async -> String? {
         while let event = await events.next() {
+            if case .wantsToPair = event.step { await node.answer(event.transfer, allow: true) }
             if case .showPIN(let pin) = event.step { return pin }
             if case .failed = event.step { return nil }
         }
@@ -200,7 +207,7 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         for _ in 0..<3 {
             await a.node.send([url], to: b.peer(port: port))
             let pin = try #require(await b.pin())
-            let wrong = pin == "0000" ? "1111" : "0000"
+            let wrong = pin == "000000" ? "111111" : "000000"
             a.type(wrong, wrong, wrong)
             #expect(await a.end() == .failure(.wrongPIN))
             #expect(await b.end() == .failure(.wrongPIN))
@@ -216,7 +223,7 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         let port = try await b.node.startLocal()
         await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
         let pin = try #require(await b.pin())
-        a.type(pin == "0000" ? "1111" : "0000", pin)
+        a.type(pin == "000000" ? "111111" : "000000", pin)
         _ = try await b.end().get()
         #expect(b.inboxNames == ["x.txt"])
         #expect(a.store.isPaired(b.store.id) && b.store.isPaired(a.store.id))
@@ -227,8 +234,124 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         let port = try await b.node.startLocal()
         a.type(nil)
         await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        _ = await b.pin()
         #expect(await a.end() == .failure(.cancelled))
         #expect(await b.end() == .failure(.interrupted))
+    }
+
+    private func greet(_ mac: Mac, port: UInt16) async throws -> (wire: Wire, channel: SecureChannel) {
+        let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
+        try await wire.open()
+        return (wire, try await Handshake(store: mac.store, name: "A").greet(wire, isSender: true).channel)
+    }
+
+    /// Hanging up at any moment is a try like a wrong PIN: after three, pairing is paused.
+    @Test(arguments: ["unanswered", "PIN shown", "one guess"]) func brokenOffTriesCount(moment: String) async throws {
+        let b = try Mac("B")
+        let port = try await b.node.startLocal()
+        for _ in 0..<3 {
+            let (wire, channel) = try await greet(try Mac("A"), port: port)   // a new identity each time does not help
+            if moment == "unanswered" { _ = try #require(await b.request()) } else {
+                _ = try #require(await b.pin())
+                #expect(try await channel.receive(.reply, as: Reply.self).problem == nil)
+                if moment == "one guess" {
+                    try await channel.send(.pin, try PINExchange(pin: "000000", session: Data()).share)
+                    #expect(try await channel.receive(.pin).count == 64)
+                }
+            }
+            wire.close()
+            #expect(await b.end() == .failure(.interrupted))
+        }
+        let (wire, channel) = try await greet(try Mac("A"), port: port)
+        #expect(try await channel.receive(.reply, as: Reply.self).problem == CatapultError.pairingPaused.localizedDescription)
+        wire.close()
+    }
+
+    @Test func nobodyPairsWithoutAYes() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        let port = try await b.node.startLocal()
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        await b.node.answer(try #require(await b.request()), allow: false)
+        #expect(await a.end() == .failure(.refused(CatapultError.declined.localizedDescription)))
+        #expect(await b.end() == .failure(.cancelled))
+        #expect(a.asked == 0 && a.store.paired.isEmpty && b.store.paired.isEmpty && b.inboxNames.isEmpty)
+        // A guess sent before the answer ends the try.
+        let (wire, channel) = try await greet(a, port: port)
+        _ = try #require(await b.request())
+        try await channel.send(.pin, Data(count: 32))
+        #expect(await b.end() == .failure(.cancelled))
+        wire.close()
+    }
+
+    /// Many silent connections neither pile up nor stop Macs for good.
+    @Test func silentConnectionsAreLimited() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        var wires: [Wire] = []
+        for _ in 0..<40 {
+            let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
+            try await wire.open()
+            wires.append(wire)
+        }
+        var refused = 0
+        for wire in wires.dropFirst(16) { do { _ = try await withTimeout(.seconds(3)) { try await wire.read(5 + 32) } } catch { refused += 1 } }
+        #expect(refused == 24)
+        wires.forEach { $0.close() }
+        try await Task.sleep(for: .milliseconds(300))
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        _ = try await b.end().get()
+        #expect(b.inboxNames == ["x.txt"])
+    }
+
+    @Test func marksWhatArrivesForGatekeeper() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        let tool = try a.file("App.app/Contents/MacOS/App", Data("#!/bin/sh\n".utf8))
+        chmod(tool.path, 0o555)
+        await a.node.send([a.root.appending(path: "outbox/App.app")], to: b.peer(port: port))
+        _ = try await b.end().get()
+        for path in ["App.app", "App.app/Contents/MacOS/App"] {
+            #expect(getxattr(b.inboxFolder.appending(path: path).path, "com.apple.quarantine", nil, 0, 0, 0) > 0)
+        }
+    }
+
+    @Test func leavesOutLinksToTheOutside() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        _ = try a.file("Trip/in/a.txt", Data("a".utf8))
+        let trip = a.root.appending(path: "outbox/Trip").path
+        for (name, target) in [("in/good", "../in/a.txt"), ("in/absolute", "/etc/hosts"), ("in/up", "../../x"), ("in/hidden", "good/../../..")] {
+            try FileManager.default.createSymbolicLink(atPath: trip + "/" + name, withDestinationPath: target)
+        }
+        await a.node.send([URL(filePath: trip)], to: b.peer(port: port))
+        var leftOut = 0
+        while let event = await a.events.next() {
+            if case .leftOut(let links) = event.step { leftOut = links }
+            if case .finished = event.step { break }
+            if case .failed(let error) = event.step { throw error }
+        }
+        _ = try await b.end().get()
+        #expect(leftOut == 3)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: b.inboxFolder.path + "/Trip/in").sorted() == ["a.txt", "good"])
+    }
+
+    /// The receiving Mac does not rely on the sender for that.
+    @Test(arguments: ["/etc/hosts", "../../x", "a/../../../x", ""]) func refusesLinksToTheOutside(target: String) async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        let (wire, channel) = try await greet(a, port: port)
+        try await channel.send(.begin, json: Begin(title: "x", files: 0, bytes: 0))
+        _ = try await channel.receive(.reply)
+        try await channel.send(.entry, json: Entry(path: "Trip", kind: .folder))
+        try await channel.send(.entry, json: Entry(path: "Trip/link", kind: .link, target: target))
+        #expect(try await channel.receive(.reply, as: Reply.self).problem != nil)
+        wire.close()
+        #expect(await b.end() == .failure(.badData))
+        #expect(b.inboxNames.isEmpty)
     }
 
     /// An impostor cannot get files by saying that no PIN is needed.
@@ -241,9 +364,11 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         // It announces itself as B…
         await a.node.send([url], to: b.peer(port: port))
         #expect(await a.end() == .failure(.insecure))
+        _ = await impostor.end()
         // …or as itself, claiming to be paired: then the PIN is asked.
         await a.node.send([url], to: impostor.peer(port: port))
         a.type(nil)
+        _ = await impostor.pin()
         #expect(await a.end() == .failure(.cancelled))
         #expect(impostor.inboxNames.isEmpty)
     }
@@ -300,6 +425,31 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         wire.close()
         _ = await b.end()
         #expect(b.inboxNames.isEmpty && !FileManager.default.fileExists(atPath: b.root.appending(path: "evil").path))
+    }
+
+    /// Every item must lie in a folder that came in the same delivery, not in a link or in nothing.
+    @Test(arguments: [Entry.Kind.link, .folder, .file]) func acceptsOnlyItemsInReceivedFolders(kind: Entry.Kind) async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        let before = try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted()
+        let (wire, channel) = try await greet(a, port: port)
+        try await channel.send(.begin, json: Begin(title: "T", files: 0, bytes: 0))
+        _ = try await channel.receive(.reply)
+        for folder in ["T", "T/d", "T/d/e"] { try await channel.send(.entry, json: Entry(path: folder, kind: .folder)) }
+        try await channel.send(.entry, json: Entry(path: "T/d/e/up", kind: .link, target: "../.."))
+        if kind == .link {
+            try? await channel.send(.entry, json: Entry(path: "T/d/e/up/x", kind: .link, target: "../../.."))
+            try? await channel.send(.entry, json: Entry(path: "T/x/outside", kind: .link, target: "a"))
+        } else {
+            try? await channel.send(.entry, json: Entry(path: "T/d/e/up/x", kind: kind))
+        }
+        try? await channel.send(.end)
+        _ = try? await channel.receive(.reply)
+        wire.close()
+        #expect(await b.end() == .failure(.badData))
+        #expect(b.inboxNames.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted() == before)
     }
 
     @Test func givesUpWhenNobodyAnswers() async throws {

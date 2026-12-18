@@ -10,21 +10,10 @@ struct PanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline).lineLimit(1)
-            if let shown = model.pinShown { PINLabel(shown: shown) }
-            if let asked = model.pinAsked { PINField(asked: asked) { model.enter($0) }.id(asked.id) }
-            if let message = model.message {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "info.circle.fill").foregroundStyle(.secondary).accessibilityHidden(true)
-                    Text(message).font(.caption).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if model.rows.isEmpty {
-                Text("Open Catapult on your other Mac.").font(.callout).foregroundStyle(.secondary)
-            } else if model.rows.count > 6 {
-                ScrollView { rows }.frame(height: 260)
-            } else {
-                rows
-            }
+            content
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.contentHeight)
+                .overlay(alignment: .bottom) { if let message = model.message { MessageLabel(text: message) { model.message = nil } } }
             footer
         }
         .padding(14)
@@ -32,14 +21,46 @@ struct PanelView: View {
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    /// Always the same, so the window never changes its size: three Macs, or six in short rows.
+    private static let contentHeight: CGFloat = 132
+
+    @ViewBuilder private var content: some View {
+        if let request = model.pairRequest {
+            PairQuestion(request: request) { model.answer(request, allow: $0) }
+        } else if let shown = model.pinShown {
+            PINLabel(shown: shown)
+        } else if let asked = model.pinAsked {
+            PINField(asked: asked) { model.enter($0) }.id(asked.id)
+        } else if model.rows.isEmpty {
+            VStack(spacing: 10) {
+                Image(nsImage: Self.hoop).foregroundStyle(.tertiary).accessibilityHidden(true)
+                Text(model.isNetworkDenied ? "Turn on Catapult in System Settings → Privacy & Security → Local Network."
+                     : "Open Catapult on your other Mac.")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            .frame(maxHeight: .infinity)
+        } else if model.rows.count > 6 {
+            ScrollView { rows }
+        } else {
+            rows.frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private static let hoop: NSImage = {
+        let image = NSImage(size: NSSize(width: 44, height: 44), flipped: false) { Logo.draw(.init(), in: $0, color: .black); return true }
+        image.isTemplate = true
+        return image
+    }()
+
     private var title: String {
+        if model.pairRequest != nil || model.pinShown != nil || model.pinAsked != nil { return "Pair your Macs" }
         if !model.waiting.isEmpty { return "Choose a Mac" }
-        if model.pinShown != nil || model.pinAsked != nil { return "Pair your Macs" }
-        return model.rows.isEmpty ? "Looking for Macs…" : "Send to"
+        if !model.rows.isEmpty { return "Send to" }
+        return model.isNetworkDenied ? "No access to the network" : "Looking for Macs…"
     }
 
     private var rows: some View {
-        VStack(spacing: 2) { ForEach(model.rows) { MacRow(model: model, row: $0) } }.padding(.horizontal, -8)
+        VStack(spacing: 2) { ForEach(model.rows) { MacRow(model: model, row: $0, isShort: model.rows.count > 3) } }.padding(.horizontal, -8)
     }
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
@@ -117,6 +138,8 @@ private struct IconToggle: View {
 private struct MacRow: View {
     @ObservedObject var model: AppModel
     let row: Row
+    /// On one line, when there are many Macs.
+    let isShort: Bool
     @Environment(\.colorScheme) private var colorScheme
     @State private var isTargeted = false
     @State private var isHovered = false
@@ -124,18 +147,19 @@ private struct MacRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Button { model.choose(row) } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.name).lineLimit(1)
+                let layout = isShort ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                layout {
+                    Text(row.name).lineLimit(1).layoutPriority(isShort ? 1 : 0)
                     Text(row.caption).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            trailing.font(.system(size: 15)).buttonStyle(.borderless)
+            trailing.font(.system(size: isShort ? 13 : 15)).buttonStyle(.borderless)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .frame(height: isShort ? 20 : 42)
         .background { fill }
         .onHover { isHovered = $0 }
         .dropDestination(for: URL.self) { urls, _ in
@@ -178,27 +202,64 @@ private struct MacRow: View {
     private var strong: Double { colorScheme == .dark ? 0.42 : 0.75 }
 }
 
+/// Something the user should know, over the end of the list, until it is closed.
+private struct MessageLabel: View {
+    let text: String
+    let close: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: close) { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Close")
+        }
+        .padding(8)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.12)))
+    }
+}
+
+/// On the receiving Mac, before there is a PIN.
+private struct PairQuestion: View {
+    let request: PairRequest
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 2) {
+                Text(request.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                Text("wants to send you files").font(.callout).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                Button { answer(false) } label: { Text("Not Now").frame(maxWidth: .infinity) }
+                Button { answer(true) } label: { Text("Show PIN").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+            }
+            .controlSize(.large)
+        }
+        .frame(maxHeight: .infinity)
+    }
+}
+
 /// On the receiving Mac.
 private struct PINLabel: View {
     let shown: PINShown
 
     var body: some View {
-        VStack(spacing: 4) {
-            Text("Type this PIN on \(shown.name)").font(.caption).foregroundStyle(.black.opacity(0.65)).lineLimit(1)
-            Text(shown.pin)
-                .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
-                .kerning(8)
-                .padding(.leading, 8)   // evens out the space after the last digit
+        VStack(spacing: 6) {
+            Text("Type this PIN on \(shown.name)").font(.callout).foregroundStyle(.black.opacity(0.65)).lineLimit(1).truncationMode(.middle)
+            Text(shown.pin.prefix(3) + " " + shown.pin.suffix(3))
+                .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                .kerning(2)
                 .foregroundStyle(.black)
                 .accessibilityLabel(shown.pin.map(String.init).joined(separator: " "))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: Logo.lime), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
-/// On the sending Mac. The fourth digit sends it.
+/// On the sending Mac. The last digit sends it.
 private struct PINField: View {
     let asked: PINAsked
     let enter: (String?) -> Void
@@ -206,24 +267,22 @@ private struct PINField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(asked.isRetry ? "Wrong PIN. Try again:" : "Type the PIN shown on \(asked.name):")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                TextField("PIN", text: $pin)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit())
-                    .multilineTextAlignment(.center)
-                    .focused($isFocused)
-                    .onChange(of: pin) {
-                        let digits = String(pin.filter { ("0"..."9").contains($0) }.prefix(4))
-                        if digits != pin { pin = digits } else if digits.count == 4 { enter(digits) }
-                    }
-                Button("Cancel") { enter(nil) }.keyboardShortcut(.cancelAction)
-            }
+        VStack(spacing: 10) {
+            Text(asked.isRetry ? "Wrong PIN. Try again." : "Type the PIN from \(asked.name)")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            TextField("PIN", text: $pin)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 26, weight: .semibold, design: .rounded).monospacedDigit())
+                .multilineTextAlignment(.center)
+                .frame(width: 160)
+                .focused($isFocused)
+                .onChange(of: pin) {
+                    let digits = String(pin.filter { ("0"..."9").contains($0) }.prefix(6))
+                    if digits != pin { pin = digits } else if digits.count == 6 { enter(digits) }
+                }
+            Button("Cancel") { enter(nil) }.keyboardShortcut(.cancelAction)
         }
+        .frame(maxHeight: .infinity)
         .onAppear { isFocused = true }
     }
 }

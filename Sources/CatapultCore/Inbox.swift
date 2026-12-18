@@ -47,23 +47,30 @@ struct Inbox: Sendable {
     }
 
     private func unpack(_ channel: SecureChannel, into staging: URL, limit: Int64, progress: @Sendable (Int64) -> Void) async throws -> [URL] {
-        var received: Int64 = 0
+        var received: Int64 = 0, count = 0, folderPaths = Set<String>()
         var names: [String] = [], links: [(URL, String)] = [], folders: [(URL, Entry)] = []
         while true {
             let message = try await channel.receive()
             if message.kind == .end { break }
             guard message.kind == .entry else { throw CatapultError.badData }
             let entry = try decode(Entry.self, message.data)
+            count += 1
+            guard count <= Entry.limit else { throw CatapultError.tooMany }
             let parts = try Self.parts(of: entry.path)
-            if parts.count == 1 { names.append(parts[0]) }
+            if parts.count == 1 { names.append(parts[0]) } else {
+                // Only into a real folder of this delivery, never through a link: where an item lies is what its path says.
+                guard folderPaths.contains(parts.dropLast().joined(separator: "/")) else { throw CatapultError.badData }
+            }
             let url = parts.reduce(staging) { $0.appending(path: $1) }
             switch entry.kind {
             case .folder:
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                try quarantine(url.path)
                 folders.append((url, entry))
+                folderPaths.insert(entry.path)
             case .link:
                 // Made last, so that no file can be written through one to another place.
-                guard let target = entry.target else { throw CatapultError.badData }
+                guard let target = entry.target, Entry.staysInside(target, from: parts) else { throw CatapultError.badData }
                 links.append((url, target))
             case .file:
                 guard entry.size >= 0, entry.size <= limit - received else { throw CatapultError.badData }
@@ -71,6 +78,7 @@ struct Inbox: Sendable {
                 guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
                 let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 defer { try? file.close() }
+                try quarantine(url.path)
                 var left = entry.size
                 while left > 0 {
                     let data = try await channel.receive(.data)
@@ -97,6 +105,14 @@ struct Inbox: Sendable {
             throw CatapultError.unsafePath(String(path.prefix(80)))
         }
         return parts
+    }
+
+    /// Marks what came from another Mac, as AirDrop does, so that macOS checks an app before its first start.
+    private func quarantine(_ path: String) throws {
+        let mark = Data("0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));Catapult;".utf8)
+        guard mark.withUnsafeBytes({ setxattr(path, "com.apple.quarantine", $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
     }
 
     private func setAttributes(_ url: URL, mode: UInt16, modified: Double) {

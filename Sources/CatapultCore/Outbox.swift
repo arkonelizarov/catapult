@@ -11,6 +11,18 @@ struct Entry: Codable, Sendable {
     var mode: UInt16 = 0
     var modified: Double = 0
     var target: String?       // where a link points
+
+    /// Files, folders and links in one delivery.
+    static let limit = 1_000_000
+
+    /// Whether a link at `path` can only lead to something in the same delivered folder. ".." is allowed only at the
+    /// start, where it climbs out of real folders; after a name it could climb out of wherever another link leads.
+    static func staysInside(_ target: String, from path: [String]) -> Bool {
+        guard !target.isEmpty, !target.hasPrefix("/"), !target.contains("\0") else { return false }
+        let steps = target.split(separator: "/").filter { $0 != "." }
+        let climbs = steps.prefix { $0 == ".." }.count
+        return climbs <= path.count - 2 && !steps.dropFirst(climbs).contains("..")
+    }
 }
 
 /// What will be sent: every file and folder, listed before the first byte leaves.
@@ -19,6 +31,8 @@ struct Outbox: Sendable {
 
     private var items: [Item] = []
     private(set) var begin = Begin()
+    /// Links to something outside the folder that is sent. On the other Mac they would lead somewhere else.
+    private(set) var leftOut = 0
 
     init(_ urls: [URL]) throws {
         var used = Set<String>()
@@ -38,6 +52,7 @@ struct Outbox: Sendable {
 
     private mutating func add(_ url: URL, as path: String) throws {
         try Task.checkCancellation()
+        guard items.count < Entry.limit else { throw CatapultError.tooMany }
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw CatapultError.unreadable(url.lastPathComponent) }
         let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
@@ -51,7 +66,8 @@ struct Outbox: Sendable {
                 begin.files += 1
                 begin.bytes += info.st_size
             case S_IFLNK:
-                append(.link, target: try FileManager.default.destinationOfSymbolicLink(atPath: url.path))
+                let target = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+                if Entry.staysInside(target, from: path.components(separatedBy: "/")) { append(.link, target: target) } else { leftOut += 1 }
             case S_IFDIR:
                 append(.folder)
                 for name in try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() where name != ".DS_Store" {

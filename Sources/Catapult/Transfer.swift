@@ -3,7 +3,7 @@ import Foundation
 
 /// One delivery, as the window shows it.
 struct Transfer: Identifiable {
-    enum State: Equatable { case connecting, moving, done, failed(String) }
+    enum State: Equatable { case connecting, waiting, moving, done, failed(String) }
 
     let id: UUID
     let peerID: String
@@ -13,9 +13,11 @@ struct Transfer: Identifiable {
     var total: Int64 = 0
     var moved: Int64 = 0
     var state = State.connecting
+    /// Links that were not sent.
+    var leftOut = 0
     var received: [URL] = []
 
-    var isActive: Bool { state == .connecting || state == .moving }
+    var isActive: Bool { [.connecting, .waiting, .moving].contains(state) }
 }
 
 /// One Mac in the list.
@@ -46,6 +48,7 @@ struct Row: Identifiable, Equatable {
         }
         switch last.state {
         case .connecting: caption = "Connecting…"
+        case .waiting: caption = "Click Show PIN on that Mac"
         case .moving:
             // Several at once count as one.
             let total = active.reduce(0) { $0 + $1.total }, moved = active.reduce(0) { $0 + $1.moved }
@@ -53,6 +56,7 @@ struct Row: Identifiable, Equatable {
             caption = "\(last.isIncoming ? "Receiving" : "Sending") \(last.title) · \(Int((progress ?? 0) * 100))%"
         case .done:
             caption = "\(last.isIncoming ? "Received" : "Sent") \(last.title)"
+                + (last.leftOut > 0 ? " without \(last.leftOut) link\(last.leftOut == 1 ? "" : "s")" : "")
             isDone = true
             received = last.received
         case .failed(let reason): caption = reason

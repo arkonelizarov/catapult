@@ -74,11 +74,11 @@ struct Handshake {
         throw CatapultError.wrongPIN
     }
 
-    /// The receiving Mac shows a PIN made for this connection only.
-    func checkPIN(_ greeting: Greeting, pin: String) async throws {
+    /// The receiving Mac shows a PIN made for this connection only. `first` is the other side's first message.
+    func checkPIN(_ greeting: Greeting, pin: String, first: Task<Data, any Error>) async throws {
         let channel = greeting.channel
-        for _ in 1...Self.maxTries {
-            let share = try await channel.receive(.pin)
+        for attempt in 1...Self.maxTries {
+            let share = attempt == 1 ? try await first.result() : try await channel.receive(.pin)
             let exchange = try PINExchange(pin: pin, session: greeting.session)
             let key = try exchange.key(with: share, senderShare: share, receiverShare: exchange.share, session: greeting.session)
             try await channel.send(.pin, exchange.share + Data(HMAC<SHA256>.authenticationCode(for: Data("receiver".utf8), using: key)))
@@ -90,7 +90,7 @@ struct Handshake {
         throw CatapultError.wrongPIN
     }
 
-    static func newPIN() -> String { String(format: "%04d", Int.random(in: 0...9999)) }
+    static func newPIN() -> String { String(format: "%06d", Int.random(in: 0...999_999)) }
 
     /// Names come from the other Mac: one short line, no control characters.
     static func clean(_ name: String) -> String {

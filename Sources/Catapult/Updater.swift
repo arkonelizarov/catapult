@@ -45,15 +45,18 @@ final class Updater {
         defer { isRunning = false }
         clearing?.cancel()
         onNote("Checking…")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Catapult-update-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
         do {
             let release = try await latestRelease()
             if current < release.version {
                 onNote("Updating to \(release.version)…")
-                let app = try await download(release)
+                let app = try await download(release, to: folder)
                 try verify(app, version: release.version)
                 // Never in the middle of a transfer, and not if auto-update was turned off meanwhile.
                 while isEnabled(), !canRestart() { try await Task.sleep(for: .seconds(1)) }
-                if isEnabled() { try install(app) } else { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+                // Checked again: it lay in a temporary folder while this waited.
+                if isEnabled() { try verify(app, version: release.version); try install(app) }
                 onNote(nil)
                 return
             }
@@ -77,8 +80,15 @@ final class Updater {
         // Otherwise an answer up to a minute old may come from the cache.
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        // Leaving early, for any reason, also ends the download.
+        defer { bytes.task.cancel() }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CatapultError.file("GitHub did not answer.") }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 1_000_000 else { throw CatapultError.file("GitHub's answer is too long.") }
+            data.append(byte)
+        }
         struct Asset: Decodable { let name: String; let browser_download_url: URL }
         struct Body: Decodable { let tag_name: String; let assets: [Asset] }
         let body = try JSONDecoder().decode(Body.self, from: data)
@@ -88,17 +98,16 @@ final class Updater {
         return Release(version: version, zip: zip)
     }
 
-    private func download(_ release: Release) async throws -> URL {
-        let (file, response) = try await URLSession.shared.download(from: release.zip)
+    private func download(_ release: Release, to folder: URL) async throws -> URL {
+        let (file, response) = try await URLSession.shared.download(from: release.zip, delegate: DownloadLimit())
+        defer { try? FileManager.default.removeItem(at: file) }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CatapultError.file("The download failed.") }
-        let folder = FileManager.default.temporaryDirectory.appending(path: "Catapult-update-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let unzip = Process()
         unzip.executableURL = URL(filePath: "/usr/bin/ditto")
         unzip.arguments = ["-x", "-k", file.path, folder.path]
         try unzip.run()
         unzip.waitUntilExit()
-        try? FileManager.default.removeItem(at: file)
         let app = folder.appending(path: "Catapult.app")
         guard unzip.terminationStatus == 0, FileManager.default.fileExists(atPath: app.path) else {
             throw CatapultError.file("The download is not a Catapult app.")
@@ -121,7 +130,8 @@ final class Updater {
         guard SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
             throw CatapultError.file("The download is not signed by Catapult's developer.")
         }
-        let info = Bundle(url: app)?.infoDictionary
+        // Read from the disk: Bundle remembers what it once found at a path.
+        let info = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))
         guard info?["CFBundleIdentifier"] as? String == bundleID,
               Version(info?["CFBundleShortVersionString"] as? String ?? "") == version else {
             throw CatapultError.file("The download is not the expected version.")
@@ -132,11 +142,24 @@ final class Updater {
     private func install(_ app: URL) throws {
         let installed = Bundle.main.bundleURL
         _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
+        // Quitting skips the usual cleanup.
         try? FileManager.default.removeItem(at: app.deletingLastPathComponent())
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
         reopen.arguments = ["-c", "sleep 2; /usr/bin/open \"$0\" --args \"$1\"", installed.path, Self.quietly]
         try reopen.run()
         NSApp.terminate(nil)
+    }
+}
+
+/// Stops a download that is far larger than any Catapult.
+private final class DownloadLimit: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private static let bytes: Int64 = 50 << 20
+    private var watching: NSKeyValueObservation?
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        watching = task.observe(\.countOfBytesReceived) { task, _ in
+            if task.countOfBytesReceived > Self.bytes { task.cancel() }
+        }
     }
 }
