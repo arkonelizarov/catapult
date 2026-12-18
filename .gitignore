@@ -9,3 +9,4 @@ xcuserdata/
 Config/Local.xcconfig
 Config/*.plist
 Catapult.xcodeproj/
+docs/ru/
