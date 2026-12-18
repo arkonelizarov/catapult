@@ -27,12 +27,17 @@ if [[ ${1:-} == --test ]]; then
 fi
 
 if [[ ${1:-} == --release ]]; then
+	[[ -z $(git status --porcelain) ]] || { echo "Commit your changes first: a release is built from a commit." >&2; exit 1; }
 	archive=build/release.noindex/Catapult.xcarchive
 	rm -rf build/release.noindex build/Catapult.zip
 	mkdir -p build/release.noindex
 	xcodebuild archive -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
 		-destination "generic/platform=macOS" -derivedDataPath build/xcode.noindex -archivePath "$archive" \
 		-allowProvisioningUpdates "${@:2}"
+	for key in CatapultTeam CatapultUpdateRepository; do
+		[[ -n $(/usr/libexec/PlistBuddy -c "Print :$key" "$archive/Products/Applications/Catapult.app/Contents/Info.plist") ]] ||
+			{ echo "$key is empty, so this build could never update itself." >&2; exit 1; }
+	done
 	xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist Config/Export/ExportOptions.plist \
 		-exportPath build/release.noindex/upload -allowProvisioningUpdates
 	echo "Uploaded. Waiting for Apple's check…"

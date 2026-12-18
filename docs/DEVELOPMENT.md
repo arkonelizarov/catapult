@@ -8,7 +8,7 @@ You need Xcode and `brew install xcodegen`.
 | `scripts/build.sh --test` | Runs the tests: two complete Macs on localhost. |
 | `scripts/build.sh --screenshots` | Draws the window and the logo into `docs`, without opening the app. |
 | `scripts/build.sh --install` | Builds a signed copy and puts it in Applications. |
-| `scripts/build.sh --release` | Makes `build/Catapult.zip`, signed and notarized, for any Mac. |
+| `scripts/build.sh --release` | Makes `build/Catapult.zip`, signed and notarized, for any Mac. Everything must be committed first. |
 
 The last two need `Config/Local.xcconfig`:
 
