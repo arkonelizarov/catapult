@@ -27,6 +27,9 @@ final class Updater {
     /// What the updater is doing, in a few words, or nil when there is nothing to say.
     var onNote: (String?) -> Void = { _ in }
 
+    /// Called right before the renamed Catapult takes this one's place, and if that fails.
+    var onRename: () -> Void = {}, onRenameFailed: () -> Void = {}
+
     /// Tells the new copy that an update opened it, so it shows no window.
     static let quietly = "--quietly"
 
@@ -142,13 +145,18 @@ final class Updater {
     /// Swaps the app in place and opens the new copy quietly, once this one is gone.
     private func install(_ app: URL) throws {
         let installed = Bundle.main.bundleURL
-        if bundleID != Self.nextID, Release.identifier(of: app) == Self.nextID {
+        let isRenamed = bundleID != Self.nextID && Release.identifier(of: app) == Self.nextID
+        if isRenamed {
             // Without the key the new copy still works, but the Macs must be paired again.
             do { try KeyHandover.leaveKey(of: bundleID, for: Self.nextID, readableBy: app) } catch {
                 NSLog("Catapult update: %@", error.localizedDescription)
             }
+            onRename()
         }
-        _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
+        do { _ = try FileManager.default.replaceItemAt(installed, withItemAt: app) } catch {
+            if isRenamed { onRenameFailed() }
+            throw error
+        }
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
         reopen.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -g \"$0\" --args \"$2\"",
