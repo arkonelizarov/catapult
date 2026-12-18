@@ -158,8 +158,10 @@ final class AppModel: ObservableObject {
     func isPaired(_ row: Row) -> Bool { store?.isPaired(row.id) ?? false }
 
     func unpair(_ row: Row) {
-        do { try store?.forget(row.id) } catch { message = error.localizedDescription }
-        objectWillChange.send()
+        Task {
+            do { try await node?.unpair(row.id) } catch { message = error.localizedDescription }
+            objectWillChange.send()
+        }
     }
 
     // MARK: - Shortcut
