@@ -54,6 +54,11 @@ MainActor.assumeIsolated {
     }
     let sending = shoot(AppModel([air, transfer(.moving, 62)]))
     save(sending, "screenshot.png")
+    @MainActor func off() -> AppModel {
+        let model = AppModel([air])
+        (model.autoLaunch, model.autoUpdate, model.shortcut) = (false, false, nil)
+        return model
+    }
     let names = ["MacBook Air", "Mac mini", "Mac Studio", "iMac in the kitchen", "MacBook Pro"]
     let many = names.enumerated().map { $1 == "Mac mini" ? transfer(.moving, 62) : Row(id: $1, name: $1, caption: "Drop files here") }
     let shots = [
@@ -66,6 +71,7 @@ MainActor.assumeIsolated {
         shoot(AppModel([air, transfer(.moving, 62)]), dark: true),
         shoot(AppModel([air], pairRequest: PairRequest(name: "Mac mini")), dark: true),
         shoot(AppModel([transfer(.moving, 62)]), dark: true), shoot(AppModel(Array(many.prefix(3)))),
+        shoot(off()), shoot(off(), dark: true),
     ]
     precondition(Set(shots.map(\.size.height)).count == 1, "The window must not change its size.")
     let columns = 4, lines = (shots.count + 3) / 4, cell = shots[0].size

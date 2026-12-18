@@ -1,11 +1,11 @@
 import SwiftUI
 
-enum FooterIcon { case folder, shortcut, launch, update, quit }
+enum FooterItem { case folder, shortcut, launch, update, quit }
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
     /// The footer icon under the pointer.
-    @State var hovered: FooterIcon?
+    @State var hovered: FooterItem?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -75,31 +75,32 @@ struct PanelView: View {
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 
     private var footer: some View {
-        HStack(spacing: 14) {
-            Button { model.openFolder() } label: { Image(systemName: "folder") }
-                .buttonStyle(.borderless)
+        HStack(spacing: 6) {
+            FooterButton(icon: .folder) { model.openFolder() }
                 .onHover { hover(.folder, $0) }
                 .contextMenu { Button("Change Folder…") { model.changeFolder() } }
                 .accessibilityLabel("Open received files")
                 .accessibilityAction(named: "Change Folder") { model.changeFolder() }
-            Button { model.isRecording.toggle() } label: { Image(systemName: "keyboard") }
-                .buttonStyle(.borderless)
-                .foregroundStyle(model.isRecording ? Color.accentColor : .secondary)
+            FooterButton(icon: model.shortcut == nil && !model.isRecording ? .keysOff : .keys, isOn: model.isRecording) { model.isRecording.toggle() }
                 .onHover { hover(.shortcut, $0) }
                 .accessibilityLabel("Keyboard shortcut")
                 .accessibilityValue(model.shortcut?.text ?? "Off")
             Spacer().overlay(alignment: [.folder, .shortcut].contains(hovered) || model.isRecording ? .leading : .trailing) { tip }
-            IconToggle(isOn: $model.autoLaunch, icon: "play.circle", name: "Auto-launch").onHover { hover(.launch, $0) }
-            IconToggle(isOn: $model.autoUpdate, icon: "checkmark.icloud", name: "Auto-update")
-                .accessibilityHint("Version \(version)")
+            FooterButton(icon: model.autoLaunch ? .launchOn : .launchOff, isOn: model.autoLaunch) { model.autoLaunch.toggle() }
+                .onHover { hover(.launch, $0) }
+                .accessibilityLabel("Auto-launch")
+                .accessibilityValue(model.autoLaunch ? "On" : "Off")
+            FooterButton(icon: model.autoUpdate ? .updateOn : .updateOff, isOn: model.autoUpdate) { model.autoUpdate.toggle() }
                 .onHover { hover(.update, $0) }
-            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
+                .accessibilityLabel("Auto-update")
+                .accessibilityValue(model.autoUpdate ? "On" : "Off")
+                .accessibilityHint("Version \(version)")
+            FooterButton(icon: .quit) { NSApp.terminate(nil) }
                 .onHover { hover(.quit, $0) }
                 .accessibilityLabel("Quit Catapult")
         }
-        .font(.system(size: 13, weight: .medium))
+        // The space to click is larger than an icon; the icons line up with the window.
+        .padding(-5)
     }
 
     /// Shown at once, unlike the system tooltip, in the free space next to the icons.
@@ -125,29 +126,29 @@ struct PanelView: View {
         case .shortcut: model.shortcut.map { "Open with \($0.text)" } ?? "Shortcut off"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
         case .update where model.autoUpdate && model.updateNote != nil: model.updateNote
-        case .update: "Auto-update \(model.autoUpdate ? "on" : "off") · \(version)"
+        case .update: "Auto-update \(model.autoUpdate ? "on" : "off"), \(version)"
         case .quit: "Quit"
         case nil: nil
         }
     }
 
-    private func hover(_ icon: FooterIcon, _ inside: Bool) {
+    private func hover(_ icon: FooterItem, _ inside: Bool) {
         if inside { hovered = icon } else if hovered == icon { hovered = nil }
     }
 }
 
-/// A small icon that is tinted when on.
-private struct IconToggle: View {
-    @Binding var isOn: Bool
-    let icon: String
-    let name: String
+/// Blue when on, gray otherwise, and darker under the pointer.
+private struct FooterButton: View {
+    let icon: FooterIcon
+    var isOn = false
+    let action: () -> Void
+    @State private var isHovered = false
 
     var body: some View {
-        Button { isOn.toggle() } label: { Image(systemName: icon) }
-            .buttonStyle(.borderless)
-            .foregroundStyle(isOn ? Color.accentColor : .secondary.opacity(0.6))
-            .accessibilityLabel(name)
-            .accessibilityValue(isOn ? "On" : "Off")
+        Button(action: action) { icon.image.frame(width: 28, height: 28).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .foregroundStyle(isOn ? Color.accentColor : .primary.opacity(isHovered ? 1 : 0.68))
+            .onHover { isHovered = $0 }
     }
 }
 
