@@ -27,7 +27,12 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         // Files can be dropped on the icon, or held over it until the window opens.
         item.button?.window?.registerForDraggedTypes([.fileURL])
         item.button?.window?.delegate = self
-        panel.onClose = { [weak self] in self?.hide() }
+        // Escape first leaves the PIN, and only then closes the window.
+        panel.onEscape = { [weak self] in
+            guard let self else { return }
+            if model.pinAsked != nil { model.enter(nil) } else { hide() }
+        }
+        NSApp.mainMenu = Self.menu()
         model.onNeedsWindow = { [weak self] in self?.show() }
         model.onQuestion = { [weak self] in self?.show(takingKeys: false) }
         model.close = { [weak self] in self?.hide() }
@@ -57,6 +62,16 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     private func updateIcon() {
         motion.move(ready: model.hasPeers || model.isMoving, moving: model.isMoving)
         item.button?.setAccessibilityLabel(model.isMoving ? "Catapult: moving files" : model.hasPeers ? "Catapult: ready" : "Catapult: no other Mac")
+    }
+
+    /// Never seen, because Catapult has no menu bar of its own, but it makes ⌘Q work in the window.
+    private static func menu() -> NSMenu {
+        let app = NSMenu(), main = NSMenu()
+        app.addItem(withTitle: "Quit Catapult", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let item = NSMenuItem()
+        item.submenu = app
+        main.addItem(item)
+        return main
     }
 
     // MARK: - Window
@@ -113,7 +128,7 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
 /// The window under the menu bar icon. It stays over other windows until it is closed, so files can be brought from
 /// anywhere, and it can be moved. It takes typing without making Catapult the app in front.
 final class Panel: NSPanel {
-    var onClose: () -> Void = {}
+    var onEscape: () -> Void = {}
     private var sizing: NSKeyValueObservation?
     private var top = NSPoint.zero
 
@@ -138,7 +153,7 @@ final class Panel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { onClose() }
+    override func cancelOperation(_ sender: Any?) { onEscape() }
 
     func bring(takingKeys: Bool) { takingKeys ? makeKeyAndOrderFront(nil) : orderFrontRegardless() }
 
