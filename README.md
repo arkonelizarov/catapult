@@ -46,7 +46,7 @@ Yes. The Macs only need the same local network, by Wi-Fi or cable.
 Nothing. There is no trial, no subscription and no account.
 
 **Is it safe?**
-Yes. Every transfer is encrypted, and both Macs check each other. A new Mac can send you files only after you click **Show PIN** and the PIN is typed there.
+Yes. Every transfer is encrypted, and both Macs check each other. A new Mac can send you files only after you click **Show PIN** and the PIN is typed there. See [how Catapult protects your files](docs/SECURITY-STANDARD-SUMMARY.md).
 
 **What does it send?**
 Your files, only to the Mac you choose. Catapult also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking.
