@@ -62,7 +62,7 @@ public actor Node {
 
     private var listener: NWListener?
     private var browser: NWBrowser?
-    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var tasks: [UUID: (peerID: String, task: Task<Void, Never>)] = [:]
     private var questions: [UUID: AsyncThrowingStream<Bool, any Error>.Continuation] = [:]
     private static let maxStrangers = 16
     /// Connections that have not yet shown who they are.
@@ -160,7 +160,7 @@ public actor Node {
     public func stop() {
         listener?.cancel()
         browser?.cancel()
-        tasks.values.forEach { $0.cancel() }
+        tasks.values.forEach { $0.task.cancel() }
     }
 
     // MARK: - Transfers
@@ -188,7 +188,7 @@ public actor Node {
                 }
                 try await handshake.enterPIN(greeting, ask: askPIN)
                 report(.paired)
-            } else { try store.pair(greeting.peer) }
+            } else { try store.rename(greeting.peer) }
             if outbox.leftOut > 0 { report(.leftOut(links: outbox.leftOut)) }
             report(.started(title: outbox.begin.title, files: outbox.begin.files, bytes: outbox.begin.bytes))
             let meter = Meter(total: outbox.begin.bytes) { report(.progress($0)) }
@@ -235,7 +235,7 @@ public actor Node {
                 }
                 await self.endPairing(succeeded: true)
                 report(.paired)
-            } else { try store.pair(greeting.peer) }
+            } else { try store.rename(greeting.peer) }
             let meter = Meter { report(.progress($0)) }
             return try await inbox().receive(from: channel, began: {
                 meter.total = $0.bytes
@@ -282,7 +282,13 @@ public actor Node {
     /// The answer to `.wantsToPair`.
     public func answer(_ transfer: UUID, allow: Bool) { questions[transfer]?.yield(allow) }
 
-    public func cancel(_ transfer: UUID) { tasks[transfer]?.cancel() }
+    public func cancel(_ transfer: UUID) { tasks[transfer]?.task.cancel() }
+
+    /// Forgets a Mac at once: what is on its way to or from it stops too.
+    public func unpair(_ peerID: String) throws {
+        defer { for running in tasks.values where running.peerID == peerID { running.task.cancel() } }
+        try store.forget(peerID)
+    }
 
     private func run(_ id: UUID, _ peerID: String, _ peerName: String, isIncoming: Bool,
                      _ body: @escaping @Sendable (_ report: @escaping @Sendable (TransferEvent.Step) -> Void) async throws -> [URL]) {
@@ -290,7 +296,7 @@ public actor Node {
         let report: @Sendable (TransferEvent.Step) -> Void = {
             emit.yield(TransferEvent(transfer: id, peerID: peerID, peerName: peerName, isIncoming: isIncoming, step: $0))
         }
-        tasks[id] = Task {
+        tasks[id] = (peerID, Task {
             // The Mac does not fall asleep in the middle of a transfer.
             let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Sending files between Macs")
             defer { ProcessInfo.processInfo.endActivity(activity) }
@@ -298,7 +304,7 @@ public actor Node {
                 report(.failed(Task.isCancelled ? .cancelled : error as? CatapultError ?? .file(error.localizedDescription)))
             }
             tasks[id] = nil
-        }
+        })
     }
 
     // MARK: - Pairing
