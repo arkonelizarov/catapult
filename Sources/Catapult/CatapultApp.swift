@@ -127,6 +127,8 @@ final class Panel: NSPanel {
         hasShadow = true
         level = .floating
         isMovableByWindowBackground = true
+        // Panels hide by default when another app comes to the front.
+        hidesOnDeactivate = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
         sizing = controller.observe(\.preferredContentSize) { [weak self] _, _ in
