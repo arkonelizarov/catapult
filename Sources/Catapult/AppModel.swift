@@ -90,7 +90,10 @@ final class AppModel: ObservableObject {
             try former.takeList()
             let store = try DeviceStore(folder: Self.dataFolder, keychainService: Self.identifier, replacesUnreadableKey: former.isDue)
             leaveFormerName(store)
-            if let notice = UserDefaults.standard.string(forKey: "notice") { message = notice }
+            if let notice = UserDefaults.standard.string(forKey: "notice") {
+                // Auto-launch or the shortcut may have something to say already.
+                message = [message, notice].compactMap { $0 }.joined(separator: " ")
+            }
             let name = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
             let node = Node(store: store, name: name, folder: { Self.folder }, askPIN: { [weak self] peer, attempt in
                 await self?.askPIN(peer, isRetry: attempt > 1)
