@@ -20,7 +20,7 @@ Catapult is a free, open-source Mac app that sends files and folders between you
 
 - **Finds your Macs.** Every Mac on your network with Catapult open is in the window, ready for your files.
 - **Sends anything.** Files and whole folders, as large as the other Mac has room for.
-- **Keeps it private.** Files go straight from Mac to Mac, encrypted. A PIN pairs two Macs once.
+- **Keeps it safe.** Every file is encrypted and goes straight from one Mac to the other, with no cloud in between. Only Macs you paired with a PIN can send you files.
 - **Leaves no mess.** A file appears only when all of it has arrived, and never replaces another.
 
 ## Get started
@@ -46,7 +46,7 @@ Yes. The Macs only need the same local network, by Wi-Fi or cable.
 Nothing. There is no trial, no subscription and no account.
 
 **Is it safe?**
-Every transfer is encrypted, and both Macs check each other. A new Mac can send you files only after you click **Show PIN** and the PIN is typed there.
+Yes. Every transfer is encrypted, and both Macs check each other. A new Mac can send you files only after you click **Show PIN** and the PIN is typed there.
 
 **What does it send?**
 Your files, only to the Mac you choose. Catapult also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking.
