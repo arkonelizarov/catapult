@@ -159,8 +159,7 @@ final class Updater {
         }
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
-        reopen.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open -g \"$0\" --args \"$2\"",
-                            installed.path, String(ProcessInfo.processInfo.processIdentifier), Self.quietly]
+        reopen.arguments = ["-c", Reopen.script(), installed.path, String(ProcessInfo.processInfo.processIdentifier), Self.quietly]
         try reopen.run()
         // Quitting skips the usual cleanup.
         try? FileManager.default.removeItem(at: app.deletingLastPathComponent())
