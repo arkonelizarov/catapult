@@ -59,4 +59,4 @@ That is how your Macs find each other. It is the only permission Catapult needs.
 
 ---
 
-<sub>[For developers](docs/DEVELOPMENT.md) · [Security](SECURITY.md) · [MIT License](LICENSE)</sub>
+<sub>Icons by [Lucide](https://lucide.dev) · [For developers](docs/DEVELOPMENT.md) · [Security](SECURITY.md) · [MIT License](LICENSE)</sub>

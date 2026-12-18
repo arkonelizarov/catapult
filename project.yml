@@ -7,7 +7,7 @@ settings:
   base:
     ARCHS: arm64
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.2.0"
+    MARKETING_VERSION: "0.2.1"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     ENABLE_HARDENED_RUNTIME: YES
@@ -22,6 +22,7 @@ targets:
     platform: macOS
     sources:
       - Sources/Catapult
+      - { path: Licenses/Lucide.txt, buildPhase: resources }
       - { path: build/Catapult.icns, buildPhase: resources, optional: true }
     dependencies: [{ target: CatapultCore }]
     info:
