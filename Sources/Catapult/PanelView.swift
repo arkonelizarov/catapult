@@ -94,7 +94,7 @@ struct PanelView: View {
                 .onHover { hover(.update, $0) }
                 .accessibilityLabel("Auto-update")
                 .accessibilityValue(model.autoUpdate ? "On" : "Off")
-                .accessibilityHint("Version \(version)")
+                .accessibilityHint([model.updateNote, "Version \(version)"].compactMap { $0 }.joined(separator: ". "))
             FooterButton(icon: .quit) { NSApp.terminate(nil) }
                 .onHover { hover(.quit, $0) }
                 .accessibilityLabel("Quit Catapult")
