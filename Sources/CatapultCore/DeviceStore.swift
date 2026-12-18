@@ -30,7 +30,14 @@ public final class DeviceStore: @unchecked Sendable {
         self.key = key
         file = folder.appending(path: "paired.json")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if FileManager.default.fileExists(atPath: file.path) { devices = try JSONDecoder().decode([Device].self, from: Data(contentsOf: file)) }
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        let data = try Data(contentsOf: file)
+        if let known = try? JSONDecoder().decode([Device].self, from: data) { devices = known } else {
+            // Damaged: set aside, so that Catapult still starts. The Macs need a new PIN.
+            let aside = file.appendingPathExtension("damaged")
+            try? FileManager.default.removeItem(at: aside)   // an older one, if any
+            try FileManager.default.moveItem(at: file, to: aside)
+        }
     }
 
     private static func keychainKey(service: String) throws -> Curve25519.Signing.PrivateKey {
@@ -54,8 +61,14 @@ public final class DeviceStore: @unchecked Sendable {
     func isPaired(key: Data) -> Bool { paired.contains { $0.key == key } }
 
     /// Remembers a Mac, or its new name.
-    func pair(_ device: Device) throws {
+    func pair(_ device: Device) throws { try remember(device) }
+
+    /// Takes the new name of a Mac that is still paired. One that was just forgotten stays forgotten.
+    func rename(_ device: Device) throws { try remember(device, onlyKnown: true) }
+
+    private func remember(_ device: Device, onlyKnown: Bool = false) throws {
         try lock.withLock {
+            if onlyKnown, !devices.contains(where: { $0.key == device.key }) { throw CatapultError.insecure }
             guard !devices.contains(device) else { return }
             devices.removeAll { $0.key == device.key }
             devices.append(device)

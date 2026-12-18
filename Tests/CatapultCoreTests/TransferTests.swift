@@ -4,13 +4,35 @@ import Network
 import Testing
 @testable import CatapultCore
 
+/// What the person at a Mac will type when asked for a PIN.
+private final class Answers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String?] = []
+    private var count = 0
+    var asked: Int { lock.withLock { count } }
+
+    func add(_ pins: [String?]) { lock.withLock { list += pins } }
+
+    private func take() -> String?? {
+        lock.withLock { list.isEmpty ? nil : { count += 1; return .some(list.removeFirst()) }() }
+    }
+
+    /// The PIN appears on the other Mac a moment before or after the question.
+    func next() async -> String? {
+        for _ in 0..<500 {
+            if let answer = take() { return answer }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return nil
+    }
+}
+
 /// Two complete Macs on localhost, each with its own key, folder and pairing.
 private final class Mac: @unchecked Sendable {
     let root: URL, inboxFolder: URL, store: DeviceStore, node: Node
     var events: AsyncStream<TransferEvent>.Iterator
-    private let lock = NSLock()
-    private var answers: [String?] = []
-    private(set) var asked = 0
+    private let answers = Answers()
+    var asked: Int { answers.asked }
 
     init(_ name: String, freeSpace: Int64? = nil) throws {
         root = FileManager.default.temporaryDirectory.appending(path: "catapult-test-" + UUID().uuidString)
@@ -18,29 +40,17 @@ private final class Mac: @unchecked Sendable {
         try FileManager.default.createDirectory(at: inboxFolder, withIntermediateDirectories: true)
         store = try DeviceStore(folder: root.appending(path: "store"), key: .init())
         let folder = inboxFolder
-        nonisolated(unsafe) var next: @Sendable () async -> String? = { nil }
         node = Node(store: store, name: name, inbox: {
             var inbox = Inbox(folder: folder)
             if let freeSpace { inbox.freeSpace = { _ in freeSpace } }
             return inbox
-        }, askPIN: { _, _ in await next() })
+        }, askPIN: { [answers] _, _ in await answers.next() })
         events = node.events.makeAsyncIterator()
-        next = { [weak self] in
-            // The PIN appears on the other Mac a moment before or after the question.
-            for _ in 0..<500 {
-                if let self, let answer = self.takeAnswer() { return answer }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            return nil
-        }
     }
 
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    private func takeAnswer() -> String?? {
-        lock.withLock { answers.isEmpty ? nil : { asked += 1; return .some(answers.removeFirst()) }() }
-    }
-    func type(_ pins: String?...) { lock.withLock { answers += pins } }
+    func type(_ pins: String?...) { answers.add(pins) }
 
     func peer(port: UInt16) -> Peer { Peer(id: store.id, name: "Receiver", port: port) }
 
@@ -121,6 +131,70 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
     return hash.finalize()
 }
 
+/// Sits between two Macs and passes their messages on.
+final class Relay: Sendable {
+    enum Damage: CaseIterable { case none, changed, repeated, swapped, cutShort }
+
+    private let listener: NWListener, target: UInt16, damage: Damage
+
+    init(to target: UInt16, damage: Damage) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        self.target = target
+        self.damage = damage
+    }
+
+    func start() async throws -> UInt16 {
+        listener.newConnectionHandler = { [target, damage] connection in
+            _ = Task {
+                let near = Wire(connection), far = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: target)!, using: .tcp))
+                defer { near.close(); far.close() }
+                try await near.open()
+                try await far.open()
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { try await Self.pass(from: near, to: far, damage) }
+                    group.addTask { try await Self.pass(from: far, to: near, .none) }
+                    try await group.next()
+                    if damage == .cutShort { group.cancelAll() } else { try await group.next() }
+                }
+            }
+        }
+        let (states, output) = AsyncStream<NWListener.State>.makeStream()
+        listener.stateUpdateHandler = { output.yield($0) }
+        listener.start(queue: Wire.queue)
+        for await state in states {
+            if case .ready = state { return listener.port!.rawValue }
+            if case .failed(let error) = state { throw error }
+        }
+        throw CatapultError.interrupted
+    }
+
+    func stop() { listener.cancel() }
+
+    private static func pass(from: Wire, to: Wire, _ damage: Damage) async throws {
+        try await to.write(try await from.read(5 + 32))   // version and key
+        func message() async throws -> Data {
+            let header = try await from.read(5)
+            return header + (try await from.read(header.prefix(4).reduce(0) { $0 << 8 | Int($1) }))
+        }
+        // Who it is, trust, what comes and the file's name go before: the fifth message is its first data.
+        for number in 1... {
+            var data = try await message()
+            if number == 5 {
+                switch damage {
+                case .none: break
+                case .changed: data[data.startIndex + 100] ^= 1
+                case .repeated: try await to.write(data)
+                case .swapped: try await to.write(try await message())
+                case .cutShort: return
+                }
+            }
+            try await to.write(data)
+        }
+    }
+}
+
 @Suite(.serialized, .timeLimit(.minutes(2))) struct TransferTests {
     @Test func pairsOnceAndSendsAFolder() async throws {
         let a = try Mac("A"), b = try Mac("B")
@@ -198,6 +272,42 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         await a.node.send([try a.file("after.txt", Data("ok".utf8))], to: b.peer(port: port))
         _ = try await b.end().get()
         #expect(try b.received("after.txt") == Data("ok".utf8))
+    }
+
+    @Test func unpairingStopsWhatIsOnItsWay() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        let (url, _) = try bigFile(a, megabytes: 1024)
+        await a.node.send([url], to: b.peer(port: port))
+        _ = try #require(await b.moving())
+        try await b.node.unpair(a.store.id)
+        #expect(await b.end() == .failure(.cancelled))
+        #expect(await a.end() == .failure(.interrupted))
+        #expect(b.inboxNames.isEmpty && b.store.paired.isEmpty)
+        // From then on the person is asked again, although the other Mac still knows this one.
+        await a.node.send([try a.file("after.txt", Data("ok".utf8))], to: b.peer(port: port))
+        await b.node.answer(try #require(await b.request()), allow: false)
+        #expect(await a.end() == .failure(.refused(CatapultError.declined.localizedDescription)))
+        #expect(b.inboxNames.isEmpty)
+    }
+
+    /// Someone in between who passes everything on, but changes, repeats, swaps or withholds one message.
+    @Test(arguments: Relay.Damage.allCases) func noticesATamperedConnection(damage: Relay.Damage) async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let relay = try Relay(to: try await b.node.startLocal(), damage: damage)
+        defer { relay.stop() }
+        let data = random(3 << 20)
+        await a.node.send([try a.file("x.bin", data)], to: b.peer(port: try await relay.start()))
+        let end = await b.end()
+        if damage == .none {
+            _ = try end.get()
+            #expect(try b.received("x.bin") == data)
+        } else {
+            #expect(end == .failure(damage == .cutShort ? .interrupted : .badData))
+            #expect(b.inboxNames.isEmpty)
+        }
     }
 
     @Test func wrongPINSendsNothing() async throws {
@@ -508,5 +618,29 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         #expect(mode == 0o600)
         try second.forget(Device.id(of: friend))
         #expect(try DeviceStore(folder: folder, key: key).paired.isEmpty)
+    }
+
+    @Test func aForgottenMacIsNotRememberedByItsName() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "catapult-store-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try DeviceStore(folder: folder, key: .init()), friend = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        try store.pair(Device(name: "Old", key: friend))
+        try store.rename(Device(name: "New", key: friend))
+        #expect(store.paired.map(\.name) == ["New"])
+        try store.forget(Device.id(of: friend))
+        #expect(throws: CatapultError.insecure) { try store.rename(Device(name: "New", key: friend)) }
+        #expect(store.paired.isEmpty)
+    }
+
+    @Test func startsWithADamagedList() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "catapult-store-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("[{".utf8).write(to: folder.appending(path: "paired.json"))
+        let store = try DeviceStore(folder: folder, key: .init())
+        #expect(store.paired.isEmpty)
+        #expect(try Data(contentsOf: folder.appending(path: "paired.json.damaged")) == Data("[{".utf8))
+        try store.pair(Device(name: "A", key: Data(count: 32)))
+        #expect(try DeviceStore(folder: folder, key: store.key).paired.count == 1)
     }
 }
