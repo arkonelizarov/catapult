@@ -8,6 +8,8 @@
 
 Drop a file on a Mac's name, and it lands there. No internet, no cloud.
 
+### [Download for Mac](https://github.com/arkonelizarov/catapult/releases/latest/download/Catapult.zip)
+
 <img src="docs/screenshot.png" width="370" alt="The Catapult window: two Macs, with photos on their way to one of them">
 
 </div>
@@ -23,7 +25,7 @@ Catapult is a free, open-source Mac app that sends files and folders between you
 
 ## Get started
 
-1. Put Catapult in Applications on both Macs and open it.
+1. [Download Catapult](https://github.com/arkonelizarov/catapult/releases/latest/download/Catapult.zip) on both Macs, move it to Applications and open it.
 2. When macOS asks, allow Catapult to find devices on your local network.
 3. Drop a file on the other Mac's name, or on the Catapult icon in the menu bar.
 4. The first time, click **Show PIN** on the other Mac and type that PIN on this one.
