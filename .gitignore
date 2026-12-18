@@ -1,0 +1,11 @@
+.build/
+build/
+.DS_Store
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
+xcuserdata/
+Config/Local.xcconfig
+Config/*.plist
+Catapult.xcodeproj/

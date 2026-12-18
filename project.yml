@@ -1,0 +1,51 @@
+name: Catapult
+options:
+  deploymentTarget: { macOS: "14.0" }
+  createIntermediateGroups: true
+configFiles: { Debug: Config/Signing.xcconfig, Release: Config/Signing.xcconfig }
+settings:
+  base:
+    ARCHS: arm64
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+targets:
+  CatapultCore:
+    type: library.static
+    platform: macOS
+    sources: [Sources/CatapultCore]
+    settings: { base: { DEFINES_MODULE: YES } }
+  Catapult:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/Catapult
+      - { path: build/Catapult.icns, buildPhase: resources, optional: true }
+    dependencies: [{ target: CatapultCore }]
+    info:
+      path: Config/Catapult-Info.plist
+      properties:
+        CFBundleDisplayName: Catapult
+        CFBundleIconFile: Catapult
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: Catapult finds your other Macs on the local network and sends files straight to them.
+        NSBonjourServices: [_catapult._tcp]
+        CatapultTeam: $(DEVELOPMENT_TEAM)
+        CatapultUpdateRepository: $(CATAPULT_UPDATE_REPOSITORY)
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: $(CATAPULT_BUNDLE_ID) } }
+  CatapultCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [Tests/CatapultCoreTests]
+    dependencies: [{ target: CatapultCore }]
+    settings: { base: { GENERATE_INFOPLIST_FILE: YES, CODE_SIGN_STYLE: Manual, CODE_SIGN_IDENTITY: "-", DEVELOPMENT_TEAM: "" } }
+schemes:
+  Catapult:
+    build: { targets: { Catapult: all } }
+  Tests:
+    build: { targets: { CatapultCoreTests: [test] } }
+    test: { targets: [CatapultCoreTests] }

@@ -1,0 +1,57 @@
+<div align="center">
+
+<img src="docs/icon.png" width="128" alt="Catapult icon: a file flying through a hoop">
+
+# Catapult
+
+**Throws files from one of your Macs to another.**
+
+Drop a file on a Mac's name, and it lands there. No internet, no cloud.
+
+<img src="docs/screenshot.png" width="370" alt="The Catapult window: two Macs, with photos on their way to one of them">
+
+</div>
+
+Catapult is a free, open-source Mac app that sends files and folders between your own Macs over the local network. It lives in the menu bar.
+
+## What it does
+
+- **Finds your Macs.** Every Mac on your network with Catapult open is in the list.
+- **Sends anything.** Files and whole folders, as large as the other Mac has room for.
+- **Keeps it private.** Files go straight from Mac to Mac, encrypted. A PIN pairs two Macs once.
+- **Leaves no mess.** A file appears only when all of it has arrived, and never replaces another.
+
+## Get started
+
+1. Put Catapult in Applications on both Macs and open it.
+2. When macOS asks, allow Catapult to find devices on your local network.
+3. Drop a file on the other Mac's name, or on the Catapult icon in the menu bar.
+4. The first time, type the PIN that the other Mac shows.
+
+Files arrive in the Catapult folder in your home folder. Right-click the folder icon to choose another one. Catapult needs a Mac with Apple silicon and macOS 14 or later.
+
+To remove Catapult, turn off Auto-launch, quit, and move it to the Trash. Your received files stay, and so do the list of paired Macs in `~/Library/Application Support/Catapult` and its key in Keychain Access.
+
+## Questions
+
+**What do I need?**
+Two Macs on the same network, both with Catapult open. It does not work with iPhone, Windows or Linux.
+
+**Does it work without internet?**
+Yes. The Macs only need the same local network, by Wi-Fi or cable.
+
+**What does it cost?**
+Nothing. There is no trial, no subscription and no account.
+
+**Is it safe?**
+Every transfer is encrypted, and both Macs check each other. A new Mac can send you files only after the PIN on your screen is typed there.
+
+**What does it send?**
+Your files, only to the Mac you choose. Catapult also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking.
+
+**Why does it ask for the local network?**
+That is how your Macs find each other. It is the only permission Catapult needs.
+
+---
+
+<sub>[For developers](docs/DEVELOPMENT.md) · [Security](SECURITY.md) · [MIT License](LICENSE)</sub>

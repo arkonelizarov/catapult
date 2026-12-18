@@ -1,0 +1,63 @@
+#!/bin/bash
+# Builds Catapult with Xcode. Needs XcodeGen, and Config/Local.xcconfig with your developer team for signed builds.
+# Usage: build.sh [--install] | build.sh --local | build.sh --test | build.sh --screenshots | build.sh --release [BUILD_SETTING=VALUE ...]
+# --local needs no developer account. --release signs with Developer ID, has Apple notarize the app and writes build/Catapult.zip.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+mkdir -p build/Catapult.iconset build/tools
+
+if [[ ${1:-} == --screenshots ]]; then
+	xcodegen generate --quiet
+	xcodebuild build -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
+		-destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex CODE_SIGNING_ALLOWED=NO
+	products=build/xcode.noindex/Build/Products/Release
+	swiftc -swift-version 6 -target arm64-apple-macos14.0 -I "$products" -L "$products" -lCatapultCore -o build/tools/screenshot \
+		Sources/Catapult/{Logo,PanelView,Transfer}.swift scripts/screenshot/*.swift
+	exec build/tools/screenshot docs
+fi
+
+swiftc -swift-version 6 -parse-as-library -o build/tools/icon Sources/Catapult/Logo.swift scripts/icon.swift
+build/tools/icon build/Catapult.iconset
+iconutil -c icns build/Catapult.iconset -o build/Catapult.icns
+xcodegen generate --quiet
+
+if [[ ${1:-} == --test ]]; then
+	exec xcodebuild test -quiet -project Catapult.xcodeproj -scheme Tests -destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex
+fi
+
+if [[ ${1:-} == --release ]]; then
+	archive=build/release.noindex/Catapult.xcarchive
+	rm -rf build/release.noindex build/Catapult.zip
+	mkdir -p build/release.noindex
+	xcodebuild archive -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
+		-destination "generic/platform=macOS" -derivedDataPath build/xcode.noindex -archivePath "$archive" \
+		-allowProvisioningUpdates "${@:2}"
+	xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist Config/Export/ExportOptions.plist \
+		-exportPath build/release.noindex/upload -allowProvisioningUpdates
+	echo "Uploaded. Waiting for Apple's check…"
+	for _ in $(seq 1 60); do
+		if xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath build/release.noindex/app >/dev/null 2>&1; then
+			ditto -c -k --keepParent build/release.noindex/app/Catapult.app build/Catapult.zip
+			echo "Ready: build/Catapult.zip"
+			exit 0
+		fi
+		sleep 20
+	done
+	echo "Apple has not approved the app yet. See Xcode → Window → Organizer." >&2
+	exit 1
+fi
+
+signing=(-allowProvisioningUpdates)
+[[ " $* " != *" --local "* ]] || signing=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=)
+xcodebuild build -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
+	-destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex "${signing[@]}"
+app=build/xcode.noindex/Build/Products/Release/Catapult.app
+# Keep this working copy out of Spotlight and "Open With".
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$root/$app" || true
+echo "Built: $app"
+
+if [[ " $* " == *" --install "* ]]; then
+	ditto "$app" /Applications/Catapult.app
+	echo "Installed: /Applications/Catapult.app"
+fi

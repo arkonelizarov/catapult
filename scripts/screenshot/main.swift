@@ -1,0 +1,91 @@
+// Usage: screenshot FOLDER. Draws the window in its states, and the logo. Nothing appears on the screen.
+import AppKit
+import SwiftUI
+
+func bitmap(_ size: NSSize, _ draw: () -> Void) -> NSBitmapImageRep {
+    let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8,
+                                 samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    image.size = size
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+    draw()
+    NSGraphicsContext.restoreGraphicsState()
+    return image
+}
+
+MainActor.assumeIsolated {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.prohibited)
+    let folder = URL(filePath: CommandLine.arguments[1])
+    func save(_ image: NSBitmapImageRep, _ name: String) {
+        try! image.representation(using: .png, properties: [:])!.write(to: folder.appending(path: name))
+    }
+
+    @MainActor func shoot(_ model: AppModel, dark: Bool = false) -> NSBitmapImageRep {
+        let view = NSHostingView(rootView: PanelView(model: model).environment(\.controlActiveState, .key))
+        view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        view.frame = NSRect(origin: .zero, size: view.fittingSize)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let shot = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: shot)
+        let margin = 40.0, rect = NSRect(origin: NSPoint(x: margin, y: margin), size: view.bounds.size)
+        return bitmap(NSSize(width: rect.width + 2 * margin, height: rect.height + 2 * margin)) {
+            let shape = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12), context = NSGraphicsContext.current!.cgContext
+            context.saveGState()
+            context.setShadow(offset: CGSize(width: 0, height: -10), blur: 28, color: NSColor.black.withAlphaComponent(0.3).cgColor)
+            NSColor.white.set()
+            shape.fill()
+            context.restoreGState()
+            context.saveGState()
+            shape.addClip()
+            shot.draw(in: rect)
+            context.restoreGState()
+        }
+    }
+
+    let air = Row(id: "1", name: "MacBook Air", caption: "Drop files here"), mini = Row(id: "2", name: "Mac mini", caption: "Drop files here")
+    func transfer(_ state: Transfer.State, _ moved: Int64) -> Row {
+        var transfer = Transfer(id: UUID(), peerID: "2", peerName: "Mac mini", isIncoming: false, title: "Holiday photos", total: 100, moved: moved)
+        transfer.state = state
+        return Row(id: "2", name: "Mac mini", isPaired: true, transfers: [transfer])
+    }
+    let sending = shoot(AppModel([air, transfer(.moving, 62)]))
+    save(sending, "screenshot.png")
+    let shots = [
+        shoot(AppModel([])), shoot(AppModel([air, mini])), sending,
+        shoot(AppModel([mini], pinShown: PINShown(name: "Mac mini", pin: "4821"))),
+        shoot(AppModel([transfer(.connecting, 0)], pinAsked: PINAsked(name: "Mac mini", isRetry: false))),
+        shoot(AppModel([air, transfer(.moving, 62)]), dark: true),
+    ]
+    let cell = NSSize(width: 380, height: 290)
+    save(bitmap(NSSize(width: cell.width * 3, height: cell.height * 2)) {
+        NSColor(white: 0.93, alpha: 1).set()
+        NSRect(x: 0, y: 0, width: cell.width * 3, height: cell.height * 2).fill()
+        for (i, shot) in shots.enumerated() {
+            let x = cell.width * CGFloat(i % 3) + (cell.width - shot.size.width) / 2
+            shot.draw(in: NSRect(x: x, y: cell.height * CGFloat(i < 3 ? 2 : 1) - shot.size.height, width: shot.size.width, height: shot.size.height),
+                      from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+        }
+    }, "states.png")
+    save(bitmap(NSSize(width: 128, height: 128)) { Logo.drawAppIcon(in: CGRect(x: 0, y: 0, width: 128, height: 128)) }, "icon.png")
+    var svg = ""
+    Logo.outline(.ready).applyWithBlock { step in
+        let count = [.moveToPoint: 1, .addLineToPoint: 1, .addQuadCurveToPoint: 2, .addCurveToPoint: 3][step.pointee.type] ?? 0
+        let letter = [.moveToPoint: "M", .addLineToPoint: "L", .addQuadCurveToPoint: "Q", .addCurveToPoint: "C"][step.pointee.type] ?? "Z"
+        svg += letter + (0..<count).map { String(format: "%.2f %.2f", step.pointee.points[$0].x, 100 - step.pointee.points[$0].y) }.joined(separator: " ")
+    }
+    try! "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><path d=\"\(svg)\"/></svg>\n"
+        .write(to: folder.appending(path: "logo.svg"), atomically: true, encoding: .utf8)
+    let poses: [Logo.Pose] = [.init(), .init(file: -70), .ready, .moving, .init(file: 75)]
+    save(bitmap(NSSize(width: 600, height: 150)) {
+        NSColor.white.set()
+        NSRect(x: 0, y: 0, width: 600, height: 150).fill()
+        for (i, pose) in poses.enumerated() {
+            Logo.draw(pose, in: CGRect(x: 20 + 118 * i, y: 45, width: 90, height: 90), color: .black)
+            Logo.draw(pose, in: CGRect(x: 55 + 118 * i, y: 12, width: 19, height: 19), color: .black)
+        }
+    }, "logo-motion.png")
+}
