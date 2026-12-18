@@ -1,3 +1,4 @@
+import CatapultCore
 import Combine
 import SwiftUI
 
@@ -13,9 +14,23 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     private var keys: Any?
 
     static func main() {
+        // Before anything is taken over from it.
+        quitFormerCopy()
         NSApplication.shared.delegate = shared
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApplication.shared.run()
+    }
+
+    /// A copy with the former identifier counts as another app, so macOS would let both run.
+    private static func quitFormerCopy() {
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: FormerName.identifier) {
+            app.terminate()
+            // Five seconds to end by itself, then one more after it was forced to.
+            for tenth in 0..<60 where kill(app.processIdentifier, 0) == 0 {
+                if tenth == 50 { app.forceTerminate() }
+                usleep(100_000)
+            }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

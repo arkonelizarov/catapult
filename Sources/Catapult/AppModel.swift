@@ -115,7 +115,8 @@ final class AppModel: ObservableObject {
             // What has been taken over must be on the disk first.
             guard UserDefaults.standard.synchronize() else { return }
             UserDefaults.standard.removePersistentDomain(forName: FormerName.identifier)
-            if !store.hasNewKey { MacKey.remove(service: FormerName.identifier) }
+            // Also when this Mac has a new key: other Macs still trust the old one, and nobody needs it any more.
+            MacKey.remove(service: FormerName.identifier)
             for folder in ["Caches", "HTTPStorages"] {
                 // Made by macOS for every app. Usually empty, and of no use now.
                 try? FileManager.default.removeItem(at: .libraryDirectory.appending(path: folder).appending(path: FormerName.identifier))
