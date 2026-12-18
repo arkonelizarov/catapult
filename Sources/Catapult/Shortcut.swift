@@ -15,11 +15,12 @@ struct Shortcut: Codable, Equatable {
         self.key = key
     }
 
-    /// Needs ⌘, ⌥ or ⌃, so that plain typing never opens the window.
+    /// Needs ⌘, ⌥ or ⌃, so that plain typing never opens the window. Function keys type nothing, so they work alone.
     init?(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard !flags.isDisjoint(with: [.command, .option, .control]),
-              let key = Self.names[Int(event.keyCode)] ?? event.charactersIgnoringModifiers?.uppercased(), !key.isEmpty else { return nil }
+        let function = Self.functionKeys.firstIndex(of: Int(event.keyCode)).map { "F\($0 + 1)" }
+        guard function != nil || !flags.isDisjoint(with: [.command, .option, .control]),
+              let key = function ?? Self.names[Int(event.keyCode)] ?? event.charactersIgnoringModifiers?.uppercased(), !key.isEmpty else { return nil }
         self.init(code: UInt32(event.keyCode), modifiers: flags.rawValue, key: key)
     }
 
@@ -29,7 +30,11 @@ struct Shortcut: Codable, Equatable {
 
     private static let symbols: [(NSEvent.ModifierFlags, String, Int)] =
         [(.control, "⌃", controlKey), (.option, "⌥", optionKey), (.shift, "⇧", shiftKey), (.command, "⌘", cmdKey)]
-    private static let names = [kVK_Space: "Space", kVK_Return: "↩", kVK_Tab: "⇥", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓"]
+    /// F1 to F20. Their characters are private ones that show as nothing.
+    private static let functionKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                                       kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+    private static let names = [kVK_Space: "Space", kVK_Return: "↩", kVK_Tab: "⇥", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
+                                kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_ForwardDelete: "⌦", kVK_ANSI_KeypadEnter: "⌤"]
 }
 
 /// Listens for one shortcut in every app. macOS tells only about these keys, so no permission is needed.
