@@ -14,6 +14,7 @@ final class Updater {
     private var clearing: Task<Void, Never>?
     private var isEnabled: @MainActor () -> Bool = { false }
     private var canRestart: @MainActor () -> Bool = { false }
+    private var isQuiet: @MainActor () -> Bool = { true }
     /// What the updater is doing, in a few words, or nil when there is nothing to say.
     var onNote: (String?) -> Void = { _ in }
 
@@ -26,9 +27,11 @@ final class Updater {
     }
 
     /// Checks a minute after launch and then every hour, while `isEnabled` says so.
-    func start(isEnabled: @escaping @MainActor () -> Bool, canRestart: @escaping @MainActor () -> Bool) {
+    func start(isEnabled: @escaping @MainActor () -> Bool, canRestart: @escaping @MainActor () -> Bool,
+               isQuiet: @escaping @MainActor () -> Bool) {
         self.isEnabled = isEnabled
         self.canRestart = canRestart
+        self.isQuiet = isQuiet
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(60))
             while let self {
@@ -138,7 +141,7 @@ final class Updater {
         }
     }
 
-    /// Swaps the app in place and opens the new copy.
+    /// Swaps the app in place and opens the new copy, with its window if it was open.
     private func install(_ app: URL) throws {
         let installed = Bundle.main.bundleURL
         _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
@@ -146,7 +149,7 @@ final class Updater {
         try? FileManager.default.removeItem(at: app.deletingLastPathComponent())
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
-        reopen.arguments = ["-c", "sleep 2; /usr/bin/open \"$0\" --args \"$1\"", installed.path, Self.quietly]
+        reopen.arguments = ["-c", "sleep 2; /usr/bin/open -g \"$0\" --args $1", installed.path, isQuiet() ? Self.quietly : ""]
         try reopen.run()
         NSApp.terminate(nil)
     }

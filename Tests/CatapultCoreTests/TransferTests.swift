@@ -207,7 +207,7 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         for _ in 0..<3 {
             await a.node.send([url], to: b.peer(port: port))
             let pin = try #require(await b.pin())
-            let wrong = pin == "000000" ? "111111" : "000000"
+            let wrong = pin == "0000" ? "1111" : "0000"
             a.type(wrong, wrong, wrong)
             #expect(await a.end() == .failure(.wrongPIN))
             #expect(await b.end() == .failure(.wrongPIN))
@@ -223,7 +223,7 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         let port = try await b.node.startLocal()
         await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
         let pin = try #require(await b.pin())
-        a.type(pin == "000000" ? "111111" : "000000", pin)
+        a.type(pin == "0000" ? "1111" : "0000", pin)
         _ = try await b.end().get()
         #expect(b.inboxNames == ["x.txt"])
         #expect(a.store.isPaired(b.store.id) && b.store.isPaired(a.store.id))
@@ -255,7 +255,7 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
                 _ = try #require(await b.pin())
                 #expect(try await channel.receive(.reply, as: Reply.self).problem == nil)
                 if moment == "one guess" {
-                    try await channel.send(.pin, try PINExchange(pin: "000000", session: Data()).share)
+                    try await channel.send(.pin, try PINExchange(pin: "0000", session: Data()).share)
                     #expect(try await channel.receive(.pin).count == 64)
                 }
             }

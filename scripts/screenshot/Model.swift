@@ -13,6 +13,10 @@ struct PINAsked: Equatable { let id = UUID(); let name: String; let isRetry: Boo
     var waiting: [URL] = []
     var message: String?
     var isNetworkDenied = false
+    var isWindowOpen = false
+    var isRecording = false
+    var shortcut: Shortcut? = .standard
+    func close() {}
     var updateNote: String?
     @Published var autoLaunch = true
     @Published var autoUpdate = true

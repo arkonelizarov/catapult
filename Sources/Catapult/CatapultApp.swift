@@ -10,7 +10,7 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private lazy var panel = Panel(model: model)
     private var watching: AnyCancellable?
-    private var outsideClicks: Any?
+    private var keys: Any?
 
     static func main() {
         NSApplication.shared.delegate = shared
@@ -29,6 +29,8 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         item.button?.window?.delegate = self
         panel.onClose = { [weak self] in self?.hide() }
         model.onNeedsWindow = { [weak self] in self?.show() }
+        model.close = { [weak self] in self?.hide() }
+        model.listener.onPress = { [weak self] in self?.toggle() }
         watching = model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.updateIcon() }
         updateIcon()
         let isQuiet = startedQuietly
@@ -61,24 +63,34 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     @objc private func toggle() { panel.isVisible ? hide() : show() }
 
     private func show() {
+        guard !panel.isVisible else { return panel.makeKeyAndOrderFront(nil) }
         guard let icon = item.button?.window?.frame, let screen = item.button?.window?.screen ?? .main else { return }
         panel.open(below: icon, on: screen)
         model.isWindowOpen = true
-        item.button?.highlight(true)
-        if outsideClicks == nil {
-            outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-                MainActor.assumeIsolated { self?.hide() }
+        if keys == nil {
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.record(event) ?? false } ? nil : event
             }
         }
     }
 
     private func hide() {
-        if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
-        outsideClicks = nil
+        if let keys { NSEvent.removeMonitor(keys) }
+        keys = nil
         guard panel.isVisible else { return }
         panel.orderOut(nil)
-        item.button?.highlight(false)
         model.windowClosed()
+    }
+
+    /// Takes the keys for a new shortcut. Escape leaves it as it was, Delete turns it off.
+    private func record(_ event: NSEvent) -> Bool {
+        guard model.isRecording else { return false }
+        switch event.keyCode {
+        case 53: model.isRecording = false
+        case 51: model.use(nil)
+        default: if let new = Shortcut(event) { model.use(new) } else { NSSound.beep() }
+        }
+        return true
     }
 
     // MARK: - Dropping on the icon
@@ -97,7 +109,8 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     }
 }
 
-/// The window under the menu bar icon. It takes typing without making Catapult the app in front.
+/// The window under the menu bar icon. It stays over other windows until it is closed, so files can be brought from
+/// anywhere, and it can be moved. It takes typing without making Catapult the app in front.
 final class Panel: NSPanel {
     var onClose: () -> Void = {}
     private var sizing: NSKeyValueObservation?
@@ -112,8 +125,9 @@ final class Panel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
-        level = .popUpMenu
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        level = .floating
+        isMovableByWindowBackground = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isReleasedWhenClosed = false
         sizing = controller.observe(\.preferredContentSize) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.fit() }
@@ -124,9 +138,9 @@ final class Panel: NSPanel {
     override func cancelOperation(_ sender: Any?) { onClose() }
 
     func open(below icon: NSRect, on screen: NSScreen) {
-        let width = contentViewController?.preferredContentSize.width ?? 290
+        let width = contentViewController?.preferredContentSize.width ?? 360
         let x = min(max(icon.midX - width / 2, screen.visibleFrame.minX + 8), screen.visibleFrame.maxX - width - 8)
-        top = NSPoint(x: x, y: icon.minY - 6)
+        top = NSPoint(x: x, y: min(icon.minY, screen.visibleFrame.maxY) - 6)
         fit()
         makeKeyAndOrderFront(nil)
     }
@@ -134,6 +148,7 @@ final class Panel: NSPanel {
     /// Grows downwards: the top stays where it is.
     private func fit() {
         guard let size = contentViewController?.preferredContentSize, size.width > 0 else { return }
+        if isVisible { top = NSPoint(x: frame.minX, y: frame.maxY) }
         setFrame(NSRect(x: top.x, y: top.y - size.height, width: size.width, height: size.height), display: true)
         invalidateShadow()
     }

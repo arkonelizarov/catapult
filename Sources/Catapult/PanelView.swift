@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum FooterIcon { case folder, launch, update, quit }
+enum FooterIcon { case folder, shortcut, launch, update, quit }
 
 struct PanelView: View {
     @ObservedObject var model: AppModel
@@ -9,7 +9,15 @@ struct PanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline).lineLimit(1)
+            HStack {
+                Text(title).font(.headline).lineLimit(1)
+                Spacer()
+                Button { model.close() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Close")
+            }
             content
                 .frame(maxWidth: .infinity)
                 .frame(height: Self.contentHeight)
@@ -17,12 +25,12 @@ struct PanelView: View {
             footer
         }
         .padding(14)
-        .frame(width: 290)
+        .frame(width: 360)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    /// Always the same, so the window never changes its size: three Macs, or six in short rows.
-    private static let contentHeight: CGFloat = 132
+    /// Always the same, so the window never changes its size.
+    private static let contentHeight: CGFloat = 220
 
     @ViewBuilder private var content: some View {
         if let request = model.pairRequest {
@@ -32,35 +40,36 @@ struct PanelView: View {
         } else if let asked = model.pinAsked {
             PINField(asked: asked) { model.enter($0) }.id(asked.id)
         } else if model.rows.isEmpty {
-            VStack(spacing: 10) {
-                Image(nsImage: Self.hoop).foregroundStyle(.tertiary).accessibilityHidden(true)
+            VStack(spacing: 12) {
+                LogoShape(pose: .init()).fill(.tertiary).frame(width: 64, height: 64).clipped().accessibilityHidden(true)
                 Text(model.isNetworkDenied ? "Turn on Catapult in System Settings → Privacy & Security → Local Network."
                      : "Open Catapult on your other Mac.")
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            .frame(maxHeight: .infinity)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { RoundedRectangle(cornerRadius: 14).fill(.primary.opacity(0.04)) }
         } else if model.rows.count > 6 {
-            ScrollView { rows }
+            ScrollView { tiles }
         } else {
-            rows.frame(maxHeight: .infinity, alignment: .top)
+            tiles
         }
     }
 
-    private static let hoop: NSImage = {
-        let image = NSImage(size: NSSize(width: 44, height: 44), flipped: false) { Logo.draw(.init(), in: $0, color: .black); return true }
-        image.isTemplate = true
-        return image
-    }()
+    /// One Mac takes all the space; more share it.
+    private var tiles: some View {
+        let count = model.rows.count, columns = count == 1 ? 1 : count <= 4 ? 2 : 3, gap: CGFloat = 8
+        let height = count <= 2 ? Self.contentHeight : (Self.contentHeight - gap) / 2
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: gap) {
+            ForEach(model.rows) { MacTile(model: model, row: $0, isLarge: count <= 2).frame(height: height) }
+        }
+    }
 
     private var title: String {
         if model.pairRequest != nil || model.pinShown != nil || model.pinAsked != nil { return "Pair your Macs" }
         if !model.waiting.isEmpty { return "Choose a Mac" }
         if !model.rows.isEmpty { return "Send to" }
         return model.isNetworkDenied ? "No access to the network" : "Looking for Macs…"
-    }
-
-    private var rows: some View {
-        VStack(spacing: 2) { ForEach(model.rows) { MacRow(model: model, row: $0, isShort: model.rows.count > 3) } }.padding(.horizontal, -8)
     }
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
@@ -73,7 +82,13 @@ struct PanelView: View {
                 .contextMenu { Button("Change Folder…") { model.changeFolder() } }
                 .accessibilityLabel("Open received files")
                 .accessibilityAction(named: "Change Folder") { model.changeFolder() }
-            Spacer().overlay(alignment: hovered == .folder ? .leading : .trailing) { tip }
+            Button { model.isRecording.toggle() } label: { Image(systemName: "keyboard") }
+                .buttonStyle(.borderless)
+                .foregroundStyle(model.isRecording ? Color.accentColor : .secondary)
+                .onHover { hover(.shortcut, $0) }
+                .accessibilityLabel("Keyboard shortcut")
+                .accessibilityValue(model.shortcut?.text ?? "Off")
+            Spacer().overlay(alignment: [.folder, .shortcut].contains(hovered) || model.isRecording ? .leading : .trailing) { tip }
             IconToggle(isOn: $model.autoLaunch, icon: "play.circle", name: "Auto-launch").onHover { hover(.launch, $0) }
             IconToggle(isOn: $model.autoUpdate, icon: "checkmark.icloud", name: "Auto-update")
                 .accessibilityHint("Version \(version)")
@@ -104,8 +119,10 @@ struct PanelView: View {
     }
 
     private var tipText: String? {
-        switch hovered {
+        if model.isRecording { return "Press new keys · ⌫ turns off" }
+        return switch hovered {
         case .folder: "Received files"
+        case .shortcut: model.shortcut.map { "Open with \($0.text)" } ?? "Shortcut off"
         case .launch: "Auto-launch \(model.autoLaunch ? "on" : "off")"
         case .update where model.autoUpdate && model.updateNote != nil: model.updateNote
         case .update: "Auto-update \(model.autoUpdate ? "on" : "off") · \(version)"
@@ -134,33 +151,41 @@ private struct IconToggle: View {
     }
 }
 
-/// One Mac. Drop files on it, or click it to choose some; it fills up with lime as they move.
-private struct MacRow: View {
+/// One Mac. Drop files on it, or click it to choose some. They fly through its hoop, and it fills up with lime.
+private struct MacTile: View {
     @ObservedObject var model: AppModel
     let row: Row
-    /// On one line, when there are many Macs.
-    let isShort: Bool
+    let isLarge: Bool
     @Environment(\.colorScheme) private var colorScheme
     @State private var isTargeted = false
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button { model.choose(row) } label: {
-                let layout = isShort ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
-                layout {
-                    Text(row.name).lineLimit(1).layoutPriority(isShort ? 1 : 0)
-                    Text(row.caption).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        Button { model.choose(row) } label: {
+            VStack(spacing: isLarge ? 12 : 5) {
+                FlyingLogo(isMoving: row.progress != nil, isDone: row.isDone, isOpen: isTargeted, isRunning: model.isWindowOpen)
+                    .frame(width: isLarge ? 76 : 34, height: isLarge ? 76 : 34)
+                VStack(spacing: 2) {
+                    Text(row.name).font(isLarge ? .title3.weight(.semibold) : .callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(isTargeted ? "Let go to send" : row.caption)
+                        .font((isLarge ? Font.callout : .caption).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(isLarge ? 2 : 1).truncationMode(.middle).multilineTextAlignment(.center)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            trailing.font(.system(size: isShort ? 13 : 15)).buttonStyle(.borderless)
+            .padding(.horizontal, isLarge ? 12 : 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 8)
-        .frame(height: isShort ? 20 : 42)
+        .buttonStyle(.plain)
         .background { fill }
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(isTargeted ? AnyShapeStyle(lime) : AnyShapeStyle(.primary.opacity(isHovered ? 0.4 : 0.22)),
+                              style: StrokeStyle(lineWidth: isTargeted ? 2.5 : 1.5, dash: isTargeted || row.isActive || row.isDone ? [] : [6, 5]))
+        }
+        .overlay(alignment: .topTrailing) { corner.font(.system(size: isLarge ? 17 : 14)).buttonStyle(.borderless).padding(isLarge ? 10 : 6) }
+        .animation(.easeOut(duration: 0.15), value: isTargeted)
         .onHover { isHovered = $0 }
         .dropDestination(for: URL.self) { urls, _ in
             model.send(urls, to: row.id)
@@ -170,7 +195,7 @@ private struct MacRow: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var trailing: some View {
+    @ViewBuilder private var corner: some View {
         if row.isActive {
             Button { model.cancel(row) } label: { Image(systemName: "xmark.circle.fill") }
                 .foregroundStyle(.secondary)
@@ -179,27 +204,64 @@ private struct MacRow: View {
             Button { model.reveal(row.received) } label: { Image(systemName: "magnifyingglass.circle.fill") }
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("Show in Finder")
-        } else if row.isDone {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.primary).accessibilityLabel("Sent")
         }
     }
 
     private var fill: some View {
         GeometryReader { space in
             ZStack(alignment: .leading) {
-                if isTargeted || row.progress != nil || row.isDone { lime.opacity(0.22) } else { Color.primary.opacity(isHovered ? 0.06 : 0) }
-                if isTargeted { lime.opacity(strong) }
+                if isTargeted || row.progress != nil || row.isDone { lime.opacity(0.22) } else { Color.primary.opacity(isHovered ? 0.07 : 0.04) }
+                if isTargeted || row.isDone { lime.opacity(strong) }
                 if let progress = row.progress {
                     lime.opacity(strong).frame(width: space.size.width * progress).animation(.linear(duration: 0.1), value: progress)
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     private var lime: Color { Color(nsColor: Logo.lime) }
     /// Darker in dark mode, where the text on it is white.
     private var strong: Double { colorScheme == .dark ? 0.42 : 0.75 }
+}
+
+/// The logo in a tile: an empty hoop that opens for a file held over it. Files fly through while they are sent.
+private struct FlyingLogo: View {
+    let isMoving: Bool, isDone: Bool, isOpen: Bool, isRunning: Bool
+    @State private var pose: Logo.Pose?
+    @State private var motion = LogoMotion()
+
+    var body: some View {
+        LogoShape(pose: pose ?? (isMoving ? .moving : isDone ? .ready : .init()), opening: isOpen ? 1.5 : 1)
+            .fill(.primary)
+            .animation(.spring(duration: 0.35, bounce: 0.35), value: isOpen)
+            .clipped()
+            .onAppear {
+                motion.onChange = { pose = $0 }
+                move()
+            }
+            .onChange(of: [isMoving, isDone, isRunning]) { move() }
+            .accessibilityHidden(true)
+    }
+
+    /// Nothing starts to move in a closed window.
+    private func move() {
+        if isRunning || pose != nil { motion.move(ready: isMoving || isDone, moving: isMoving && isRunning) }
+    }
+}
+
+private struct LogoShape: Shape {
+    var pose: Logo.Pose
+    var opening: CGFloat = 1
+    var animatableData: CGFloat { get { opening } set { opening = newValue } }
+
+    func path(in rect: CGRect) -> Path {
+        var pose = pose
+        pose.hoop *= opening
+        let side = min(rect.width, rect.height) / 100
+        let place = CGAffineTransform(a: side, b: 0, c: 0, d: -side, tx: rect.minX, ty: rect.maxY)
+        return Path(Logo.outline(pose)).applying(place)
+    }
 }
 
 /// Something the user should know, over the end of the list, until it is closed.
@@ -225,9 +287,9 @@ private struct PairQuestion: View {
     let answer: (Bool) -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            VStack(spacing: 2) {
-                Text(request.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+        VStack(spacing: 22) {
+            VStack(spacing: 4) {
+                Text(request.name).font(.title3.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                 Text("wants to send you files").font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
@@ -247,9 +309,10 @@ private struct PINLabel: View {
     var body: some View {
         VStack(spacing: 6) {
             Text("Type this PIN on \(shown.name)").font(.callout).foregroundStyle(.black.opacity(0.65)).lineLimit(1).truncationMode(.middle)
-            Text(shown.pin.prefix(3) + " " + shown.pin.suffix(3))
-                .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
-                .kerning(2)
+            Text(shown.pin)
+                .font(.system(size: 64, weight: .bold, design: .rounded).monospacedDigit())
+                .kerning(10)
+                .padding(.leading, 10)   // evens out the space after the last digit
                 .foregroundStyle(.black)
                 .accessibilityLabel(shown.pin.map(String.init).joined(separator: " "))
         }
@@ -267,18 +330,18 @@ private struct PINField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 14) {
             Text(asked.isRetry ? "Wrong PIN. Try again." : "Type the PIN from \(asked.name)")
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             TextField("PIN", text: $pin)
                 .textFieldStyle(.roundedBorder)
-                .font(.system(size: 26, weight: .semibold, design: .rounded).monospacedDigit())
+                .font(.system(size: 40, weight: .semibold, design: .rounded).monospacedDigit())
                 .multilineTextAlignment(.center)
-                .frame(width: 160)
+                .frame(width: 180)
                 .focused($isFocused)
                 .onChange(of: pin) {
-                    let digits = String(pin.filter { ("0"..."9").contains($0) }.prefix(6))
-                    if digits != pin { pin = digits } else if digits.count == 6 { enter(digits) }
+                    let digits = String(pin.filter { ("0"..."9").contains($0) }.prefix(4))
+                    if digits != pin { pin = digits } else if digits.count == 4 { enter(digits) }
                 }
             Button("Cancel") { enter(nil) }.keyboardShortcut(.cancelAction)
         }

@@ -13,7 +13,7 @@ if [[ ${1:-} == --screenshots ]]; then
 		-destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex CODE_SIGNING_ALLOWED=NO
 	products=build/xcode.noindex/Build/Products/Release
 	swiftc -swift-version 6 -target arm64-apple-macos14.0 -I "$products" -L "$products" -lCatapultCore -o build/tools/screenshot \
-		Sources/Catapult/{Logo,PanelView,Transfer}.swift scripts/screenshot/*.swift
+		Sources/Catapult/{Logo,LogoMotion,PanelView,Shortcut,Transfer}.swift scripts/screenshot/*.swift
 	exec build/tools/screenshot docs
 fi
 

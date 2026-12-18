@@ -18,7 +18,7 @@ Catapult is a free, open-source Mac app that sends files and folders between you
 
 ## What it does
 
-- **Finds your Macs.** Every Mac on your network with Catapult open is in the list.
+- **Finds your Macs.** Every Mac on your network with Catapult open is in the window, ready for your files.
 - **Sends anything.** Files and whole folders, as large as the other Mac has room for.
 - **Keeps it private.** Files go straight from Mac to Mac, encrypted. A PIN pairs two Macs once.
 - **Leaves no mess.** A file appears only when all of it has arrived, and never replaces another.
@@ -27,10 +27,10 @@ Catapult is a free, open-source Mac app that sends files and folders between you
 
 1. [Download Catapult](https://github.com/arkonelizarov/catapult/releases/latest/download/Catapult.zip) on both Macs, move it to Applications and open it.
 2. When macOS asks, allow Catapult to find devices on your local network.
-3. Drop a file on the other Mac's name, or on the Catapult icon in the menu bar.
+3. Press **⌥⌘S** or click the Catapult icon in the menu bar. The window stays open until you close it, so drag files onto the other Mac whenever you like.
 4. The first time, click **Show PIN** on the other Mac and type that PIN on this one.
 
-Files arrive in the Catapult folder in your home folder. Right-click the folder icon to choose another one. Catapult needs a Mac with Apple silicon and macOS 14 or later.
+To choose other keys, click the keyboard icon. Files arrive in the Catapult folder in your home folder. Right-click the folder icon to choose another one. Catapult needs a Mac with Apple silicon and macOS 14 or later.
 
 To remove Catapult, turn off Auto-launch, quit, and move it to the Trash. Your received files stay, and so do the list of paired Macs in `~/Library/Application Support/Catapult` and its key in Keychain Access.
 

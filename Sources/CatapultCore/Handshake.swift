@@ -90,7 +90,7 @@ struct Handshake {
         throw CatapultError.wrongPIN
     }
 
-    static func newPIN() -> String { String(format: "%06d", Int.random(in: 0...999_999)) }
+    static func newPIN() -> String { String(format: "%04d", Int.random(in: 0...9999)) }
 
     /// Names come from the other Mac: one short line, no control characters.
     static func clean(_ name: String) -> String {
