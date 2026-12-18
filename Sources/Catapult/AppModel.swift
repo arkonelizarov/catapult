@@ -75,8 +75,7 @@ final class AppModel: ObservableObject {
         }
         updater.onNote = { [weak self] in self?.updateNote = $0 }
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false },
-                      canRestart: { [weak self] in self?.isUnused ?? false },
-                      isQuiet: { [weak self] in self?.isWindowOpen != true })
+                      canRestart: { [weak self] in self?.isUnused ?? false })
         listen()
         do {
             let folder = URL.applicationSupportDirectory.appending(path: "Catapult")
