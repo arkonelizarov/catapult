@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Proves that both Macs know the same PIN without giving it away: CPace over X25519.
-/// A plain hash of a 4-digit PIN could be cracked at once by whoever receives it. Here an impostor gets exactly
+/// A plain hash of a short PIN could be cracked at once by whoever receives it. Here an impostor gets exactly
 /// one guess per exchange. CryptoKit does the curve arithmetic; only the mapping of a PIN to a point is ours.
 struct PINExchange {
     private let secret = Curve25519.KeyAgreement.PrivateKey()

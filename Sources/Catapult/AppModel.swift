@@ -3,6 +3,7 @@ import CatapultCore
 import ServiceManagement
 import SystemConfiguration
 
+struct PairRequest: Equatable { let transfer: UUID; let name: String }
 struct PINShown: Equatable { let transfer: UUID; let name: String; let pin: String }
 struct PINAsked: Equatable { let id = UUID(); let peerID: String; let name: String; let isRetry: Bool }
 
@@ -10,11 +11,14 @@ struct PINAsked: Equatable { let id = UUID(); let peerID: String; let name: Stri
 final class AppModel: ObservableObject {
     @Published private var peers: [Peer] = []
     @Published private var transfers: [Transfer] = []
+    @Published private(set) var pairRequest: PairRequest?
     @Published private(set) var pinShown: PINShown?
     @Published private(set) var pinAsked: PINAsked?
     /// Dropped on the menu bar icon while there are several Macs to choose from.
     @Published private(set) var waiting: [URL] = []
     @Published var message: String?
+    /// macOS does not let Catapult use the local network.
+    @Published private(set) var isNetworkDenied = false
     @Published private(set) var updateNote: String?
     /// On from the first start. After that it shows what macOS says, because it can also be turned off in System Settings.
     @Published var autoLaunch = true {
@@ -88,6 +92,7 @@ final class AppModel: ObservableObject {
         isWindowOpen = false
         transfers.removeAll { !$0.isActive }
         waiting = []
+        message = nil
     }
 
     // MARK: - Sending
@@ -136,6 +141,12 @@ final class AppModel: ObservableObject {
 
     // MARK: - PIN
 
+    /// The answer to a Mac that wants to pair.
+    func answer(_ request: PairRequest, allow: Bool) {
+        pairRequest = nil
+        Task { await node?.answer(request.transfer, allow: allow) }
+    }
+
     private func askPIN(_ peer: Device, isRetry: Bool) async -> String? {
         enter(nil)
         return await withCheckedContinuation {
@@ -176,26 +187,30 @@ final class AppModel: ObservableObject {
 
     // MARK: - News from the network
 
-    private static let notAllowed = "Allow Catapult in System Settings → Privacy & Security → Local Network."
-
     private func handle(_ found: Node.Discovery) {
         switch found {
         case .peers(let new):
             peers = new
-            if message == Self.notAllowed { message = nil }
-        case .notAllowed: message = Self.notAllowed
+            isNetworkDenied = false
+        case .notAllowed: isNetworkDenied = true
         }
     }
 
     private func handle(_ event: TransferEvent) {
         if pinShown?.transfer == event.transfer { pinShown = nil }
+        if pairRequest?.transfer == event.transfer { pairRequest = nil }
         var transfer = transfers.first { $0.id == event.transfer }
             ?? Transfer(id: event.transfer, peerID: event.peerID, peerName: event.peerName, isIncoming: event.isIncoming)
         switch event.step {
         case .showPIN(let pin):
             pinShown = PINShown(transfer: event.transfer, name: event.peerName, pin: pin)
             onNeedsWindow()
+        case .wantsToPair:
+            pairRequest = PairRequest(transfer: event.transfer, name: event.peerName)
+            onNeedsWindow()
+        case .waiting: transfer.state = .waiting
         case .paired: break
+        case .leftOut(let links): transfer.leftOut = links
         case .started(let title, _, let bytes):
             transfer.title = title
             transfer.total = bytes

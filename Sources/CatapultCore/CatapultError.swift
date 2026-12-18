@@ -1,7 +1,7 @@
 import Foundation
 
 public enum CatapultError: LocalizedError, Equatable, Sendable {
-    case interrupted, timedOut, cancelled, insecure, incompatible, wrongPIN, pairingPaused, badData, nothingToSend
+    case interrupted, timedOut, cancelled, insecure, incompatible, wrongPIN, pairingPaused, declined, badData, nothingToSend, tooMany
     case unsafePath(String), unreadable(String), changed(String), noSpace
     /// The other Mac could not take the files and says why.
     case refused(String)
@@ -15,9 +15,11 @@ public enum CatapultError: LocalizedError, Equatable, Sendable {
         case .insecure: "This is not the Mac you paired with."
         case .incompatible: "Update Catapult on both Macs."
         case .wrongPIN: "Wrong PIN."
-        case .pairingPaused: "Too many wrong PINs. Try again in a minute."
+        case .pairingPaused: "Too many tries to pair. Try again later."
+        case .declined: "The other Mac said no."
         case .badData: "The data arrived damaged."
         case .nothingToSend: "There is nothing to send."
+        case .tooMany: "Too many files at once. Send them as a ZIP."
         case .unsafePath(let path): "Unsafe file name: \(path)"
         case .unreadable(let name): "Could not read “\(name)”."
         case .changed(let name): "“\(name)” changed while it was being sent."

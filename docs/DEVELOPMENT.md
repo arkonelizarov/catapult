@@ -22,5 +22,5 @@ CATAPULT_UPDATE_REPOSITORY = your-name/your-repo
 
 - **Finding.** Macs announce themselves over Bonjour as `_catapult._tcp`.
 - **Encryption.** Each connection has new X25519 keys and AES-256-GCM with numbered messages. Each Mac signs the connection with its permanent Ed25519 key, which is kept in the Keychain.
-- **Pairing.** Unless both Macs know each other's key, the receiving Mac shows a PIN made for that connection. CPace proves that both sides have the same PIN without giving it away: an impostor gets one guess per try, three tries per PIN, and three failed pairings pause pairing for a minute.
-- **Receiving.** Files are written to a hidden folder next to their destination and moved into place when everything has arrived. Links are made last, so nothing can be written through them.
+- **Pairing.** Unless both Macs know each other's key, the receiving Mac first asks its user, and then shows a six-digit PIN made for that connection. CPace proves that both sides have the same PIN without giving it away: an impostor gets one guess per try, three tries per PIN. Every attempt that does not end in pairing counts, however it ends. After three in a row pairing pauses for a minute, then for twice as long each time, up to an hour.
+- **Receiving.** Files are written to a hidden folder next to their destination and moved into place when everything has arrived. Links are made last, so nothing can be written through them, and only if they stay inside the folder that was sent. Everything gets the quarantine mark, so Gatekeeper checks apps.

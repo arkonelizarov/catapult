@@ -136,6 +136,13 @@ final class SecureChannel: @unchecked Sendable {
     }
 }
 
+extension Task where Failure == any Error {
+    /// Like `value`, but whoever waits can be cancelled, and then the task is too.
+    func result() async throws -> Success {
+        try await withTaskCancellationHandler { try await value } onCancel: { cancel() }
+    }
+}
+
 func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
     do { return try JSONDecoder().decode(type, from: data) } catch { throw CatapultError.badData }
 }

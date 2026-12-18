@@ -54,19 +54,25 @@ MainActor.assumeIsolated {
     }
     let sending = shoot(AppModel([air, transfer(.moving, 62)]))
     save(sending, "screenshot.png")
+    let names = ["MacBook Air", "Mac mini", "Mac Studio", "iMac in the kitchen", "MacBook Pro"]
+    let many = names.enumerated().map { $1 == "Mac mini" ? transfer(.moving, 62) : Row(id: $1, name: $1, caption: "Drop files here") }
     let shots = [
-        shoot(AppModel([])), shoot(AppModel([air, mini])), sending,
-        shoot(AppModel([mini], pinShown: PINShown(name: "Mac mini", pin: "4821"))),
-        shoot(AppModel([transfer(.connecting, 0)], pinAsked: PINAsked(name: "Mac mini", isRetry: false))),
+        shoot(AppModel([])), shoot(AppModel([air, mini])), sending, shoot(AppModel(many)),
+        shoot(AppModel([transfer(.waiting, 0), air])), shoot(AppModel([air], pairRequest: PairRequest(name: "Mac mini"))),
+        shoot(AppModel([mini], pinShown: PINShown(name: "Mac mini", pin: "482153"))),
+        shoot(AppModel([air], pinAsked: PINAsked(name: "Mac mini", isRetry: false))),
+        shoot(AppModel([], isNetworkDenied: true)),
+        shoot(AppModel([air, mini], message: "Allow Catapult in System Settings → General → Login Items.")),
         shoot(AppModel([air, transfer(.moving, 62)]), dark: true),
+        shoot(AppModel([air], pairRequest: PairRequest(name: "Mac mini")), dark: true),
     ]
-    let cell = NSSize(width: 380, height: 290)
-    save(bitmap(NSSize(width: cell.width * 3, height: cell.height * 2)) {
+    precondition(Set(shots.map(\.size.height)).count == 1, "The window must not change its size.")
+    let columns = 4, lines = (shots.count + 3) / 4, cell = shots[0].size
+    save(bitmap(NSSize(width: cell.width * CGFloat(columns), height: cell.height * CGFloat(lines))) {
         NSColor(white: 0.93, alpha: 1).set()
-        NSRect(x: 0, y: 0, width: cell.width * 3, height: cell.height * 2).fill()
+        NSRect(x: 0, y: 0, width: cell.width * CGFloat(columns), height: cell.height * CGFloat(lines)).fill()
         for (i, shot) in shots.enumerated() {
-            let x = cell.width * CGFloat(i % 3) + (cell.width - shot.size.width) / 2
-            shot.draw(in: NSRect(x: x, y: cell.height * CGFloat(i < 3 ? 2 : 1) - shot.size.height, width: shot.size.width, height: shot.size.height),
+            shot.draw(in: NSRect(x: cell.width * CGFloat(i % columns), y: cell.height * CGFloat(lines - 1 - i / columns), width: cell.width, height: cell.height),
                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
         }
     }, "states.png")

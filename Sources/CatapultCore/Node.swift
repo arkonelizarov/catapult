@@ -21,6 +21,12 @@ public struct Peer: Identifiable, Hashable, Sendable {
 /// Something happened to a transfer.
 public struct TransferEvent: Sendable {
     public enum Step: Sendable {
+        /// The other Mac wants to pair: ask the person here, then call `answer`.
+        case wantsToPair
+        /// The person at the other Mac is asked.
+        case waiting
+        /// So many links lead outside the folder and are not sent.
+        case leftOut(links: Int)
         /// Show this PIN until the next event of this transfer.
         case showPIN(String)
         case paired
@@ -57,6 +63,10 @@ public actor Node {
     private var listener: NWListener?
     private var browser: NWBrowser?
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var questions: [UUID: AsyncThrowingStream<Bool, any Error>.Continuation] = [:]
+    private static let maxStrangers = 16
+    /// Connections that have not yet shown who they are.
+    private var strangers = 0
     private var isPairing = false
     private var failedPairings = 0
     private var pairingPausedUntil = ContinuousClock.now
@@ -171,13 +181,15 @@ public actor Node {
             }
             guard greeting.peer.id == peer.id else { throw CatapultError.insecure }
             if greeting.needsPIN {
-                // Also says so if the other Mac has paused pairing.
-                if let problem = try await withTimeout(.seconds(12), { try await greeting.channel.receive(.reply, as: Reply.self) }).problem {
+                // The person at the other Mac answers first.
+                report(.waiting)
+                if let problem = try await withTimeout(.seconds(180), { try await greeting.channel.receive(.reply, as: Reply.self) }).problem {
                     throw CatapultError.refused(problem)
                 }
                 try await handshake.enterPIN(greeting, ask: askPIN)
                 report(.paired)
             } else { try store.pair(greeting.peer) }
+            if outbox.leftOut > 0 { report(.leftOut(links: outbox.leftOut)) }
             report(.started(title: outbox.begin.title, files: outbox.begin.files, bytes: outbox.begin.bytes))
             let meter = Meter(total: outbox.begin.bytes) { report(.progress($0)) }
             try await outbox.send(over: greeting.channel) { meter.update($0) }
@@ -188,32 +200,40 @@ public actor Node {
 
     private func accept(_ connection: NWConnection) async {
         let wire = Wire(connection)
+        // Strangers get only so many connections at once.
+        guard strangers < Self.maxStrangers else { return wire.close() }
+        strangers += 1
         let handshake = Handshake(store: store, name: name)
         // Silent until the other side has shown who it is.
         guard let greeting = try? await withTimeout(.seconds(12), {
             try await wire.open()
             return try await handshake.greet(wire, isSender: false)
-        }) else { return wire.close() }
+        }) else {
+            strangers -= 1
+            return wire.close()
+        }
+        // Nothing appears on this Mac while pairing is paused.
+        guard !greeting.needsPIN || beginPairing() else {
+            try? await withTimeout(.seconds(5)) {
+                try await greeting.channel.send(.reply, json: Reply(problem: CatapultError.pairingPaused.localizedDescription))
+                _ = try await greeting.channel.receive()
+            }
+            strangers -= 1
+            return wire.close()
+        }
+        strangers -= 1
 
-        run(UUID(), greeting.peer.id, greeting.peer.name, isIncoming: true) { [store, inbox] report in
+        let id = UUID()
+        run(id, greeting.peer.id, greeting.peer.name, isIncoming: true) { [store, inbox] report in
             defer { wire.close() }
             let channel = greeting.channel
             if greeting.needsPIN {
-                guard await self.beginPairing() else {
-                    try? await channel.send(.reply, json: Reply(problem: CatapultError.pairingPaused.localizedDescription))
-                    try? await withTimeout(.seconds(5)) { _ = try await channel.receive() }
-                    throw CatapultError.pairingPaused
-                }
-                do {
-                    try await channel.send(.reply, json: Reply(problem: nil))
-                    let pin = Handshake.newPIN()
-                    report(.showPIN(pin))
-                    try await withTimeout(.seconds(180)) { try await handshake.checkPIN(greeting, pin: pin) }
-                    await self.endPairing(isWrong: false)
-                } catch {
-                    await self.endPairing(isWrong: error as? CatapultError == .wrongPIN)
+                do { try await self.pair(id, greeting, handshake, report) } catch {
+                    // However it ended: broken off, refused or wrong, it was a try.
+                    await self.endPairing(succeeded: false)
                     throw error
                 }
+                await self.endPairing(succeeded: true)
                 report(.paired)
             } else { try store.pair(greeting.peer) }
             let meter = Meter { report(.progress($0)) }
@@ -223,6 +243,44 @@ public actor Node {
             }, progress: { meter.update($0) })
         }
     }
+
+    /// Asks the person at this Mac first. Only then is there a PIN to try.
+    private func pair(_ id: UUID, _ greeting: Handshake.Greeting, _ handshake: Handshake,
+                      _ report: @escaping @Sendable (TransferEvent.Step) -> Void) async throws {
+        let channel = greeting.channel
+        let (answers, answer) = AsyncThrowingStream<Bool, any Error>.makeStream()
+        questions[id] = answer
+        defer { questions[id] = nil }
+        // Listens from the start, to notice if the other side leaves while the question is open.
+        let first = Task {
+            do {
+                let share = try await channel.receive(.pin)
+                answer.finish()   // nothing is due before the answer; after it, this does nothing
+                return share
+            } catch {
+                answer.finish(throwing: error)
+                throw error
+            }
+        }
+        defer { first.cancel() }
+        report(.wantsToPair)
+        try await withTimeout(.seconds(180)) {
+            guard let isAllowed = try await answers.first(where: { _ in true }) else { throw CatapultError.cancelled }
+            guard isAllowed else {
+                try await channel.send(.reply, json: Reply(problem: CatapultError.declined.localizedDescription))
+                // Until the other Mac has seen it and hangs up.
+                _ = try? await withTimeout(.seconds(5)) { try await first.result() }
+                throw CatapultError.cancelled
+            }
+            let pin = Handshake.newPIN()
+            report(.showPIN(pin))
+            try await channel.send(.reply, json: Reply(problem: nil))
+            try await handshake.checkPIN(greeting, pin: pin, first: first)
+        }
+    }
+
+    /// The answer to `.wantsToPair`.
+    public func answer(_ transfer: UUID, allow: Bool) { questions[transfer]?.yield(allow) }
 
     public func cancel(_ transfer: UUID) { tasks[transfer]?.cancel() }
 
@@ -245,19 +303,20 @@ public actor Node {
 
     // MARK: - Pairing
 
-    /// One at a time, and after three failed pairings in a row a minute's pause, so that PINs cannot be guessed.
+    /// One at a time. After three tries in a row that did not end in pairing there is a pause: a minute at first,
+    /// then twice as long each time, up to an hour. So PINs cannot be guessed, however the tries are broken off.
     private func beginPairing() -> Bool {
         guard !isPairing, ContinuousClock.now >= pairingPausedUntil else { return false }
         isPairing = true
         return true
     }
 
-    private func endPairing(isWrong: Bool) {
+    private func endPairing(succeeded: Bool) {
         isPairing = false
-        failedPairings = isWrong ? failedPairings + 1 : 0
-        if failedPairings >= 3 {
-            pairingPausedUntil = .now + .seconds(60)
-            failedPairings = 0
+        guard !succeeded else { return (failedPairings = 0) }
+        failedPairings += 1
+        if failedPairings.isMultiple(of: 3) {
+            pairingPausedUntil = .now + .seconds(min(60 << min(failedPairings / 3 - 1, 6), 3600))
         }
     }
 }
