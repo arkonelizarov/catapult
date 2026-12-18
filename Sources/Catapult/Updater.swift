@@ -10,7 +10,7 @@ final class Updater {
     private let team: String
     private let bundleID = Bundle.main.bundleIdentifier ?? ""
     /// The next release gets this identifier, so this one must accept it too.
-    private static let nextID = "co.superdone.catapult"
+    nonisolated private static let nextID = "co.superdone.catapult"
     private let current = Version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") ?? Version("0")!
     private var isRunning = false
     private var clearing: Task<Void, Never>?
