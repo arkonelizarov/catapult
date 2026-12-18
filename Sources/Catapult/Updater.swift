@@ -66,13 +66,8 @@ final class Updater {
                 onNote("Updating to \(release.version)…")
                 let app = try await download(release, to: folder)
                 try await verify(app, version: release.version)
-                // Not during a transfer or while the window is in use, and not if auto-update was turned off meanwhile.
-                while isEnabled(), !canRestart() { try await Task.sleep(for: .seconds(1)) }
-                if isEnabled() {
-                    // Once more, because the wait may have been long.
-                    try await verify(app, version: release.version)
-                    try install(app)
-                }
+                try await Update.whenUnused(isEnabled: isEnabled, canRestart: canRestart,
+                                            check: { try await verify(app, version: release.version) }, install: { try install(app) })
                 onNote(nil)
                 return
             }
