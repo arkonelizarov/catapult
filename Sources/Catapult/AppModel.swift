@@ -34,7 +34,22 @@ final class AppModel: ObservableObject {
 
     /// Opens the window without taking the keyboard from the app in front.
     var onNeedsWindow: () -> Void = {}
-    var isWindowOpen = false { didSet { if isWindowOpen { readLoginItem() } } }
+    var close: () -> Void = {}
+    @Published var isWindowOpen = false {
+        didSet {
+            lastUsed = .now
+            if isWindowOpen { readLoginItem() } else { isRecording = false }
+        }
+    }
+    private var lastUsed = ContinuousClock.now
+
+    /// Opens and closes the window from any app; nil when turned off.
+    @Published private(set) var shortcut: Shortcut?
+    /// The next keys pressed become the shortcut.
+    @Published var isRecording = false {
+        didSet { if isRecording != oldValue { listen() } }
+    }
+    let listener = ShortcutListener()
 
     private var store: DeviceStore?
     private var node: Node?
@@ -43,6 +58,8 @@ final class AppModel: ObservableObject {
 
     init() {
         autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
+        let saved = UserDefaults.standard.data(forKey: "shortcut")
+        shortcut = saved == nil ? .standard : saved.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
         func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
         updater = Updater(repository: info("CatapultUpdateRepository"), team: info("CatapultTeam"))
     }
@@ -56,7 +73,9 @@ final class AppModel: ObservableObject {
         }
         updater.onNote = { [weak self] in self?.updateNote = $0 }
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false },
-                      canRestart: { [weak self] in self.map { !$0.isBusy && !$0.isWindowOpen } ?? false })
+                      canRestart: { [weak self] in self?.isUnused ?? false },
+                      isQuiet: { [weak self] in self?.isWindowOpen != true })
+        listen()
         do {
             let folder = URL.applicationSupportDirectory.appending(path: "Catapult")
             let store = try DeviceStore(folder: folder, keychainService: Bundle.main.bundleIdentifier ?? "Catapult")
@@ -84,6 +103,8 @@ final class AppModel: ObservableObject {
     }
 
     var hasPeers: Bool { !peers.isEmpty }
+    /// The window may stay open all day, so an update waits only until it has not been used for a while.
+    private var isUnused: Bool { !isBusy && !isRecording && (!isWindowOpen || .now - lastUsed > .seconds(300)) }
     var isBusy: Bool { transfers.contains(where: \.isActive) }
     var isMoving: Bool { transfers.contains { $0.state == .moving } }
 
@@ -99,6 +120,7 @@ final class AppModel: ObservableObject {
 
     func send(_ urls: [URL], to id: String) {
         guard let node, let peer = peers.first(where: { $0.id == id }) else { return message = "That Mac is not nearby any more." }
+        lastUsed = .now
         let files = urls.filter(\.isFileURL)
         guard !files.isEmpty else { return }
         message = nil
@@ -137,6 +159,21 @@ final class AppModel: ObservableObject {
     func unpair(_ row: Row) {
         do { try store?.forget(row.id) } catch { message = error.localizedDescription }
         objectWillChange.send()
+    }
+
+    // MARK: - Shortcut
+
+    /// nil turns it off.
+    func use(_ new: Shortcut?) {
+        shortcut = new
+        UserDefaults.standard.set(new.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: "shortcut")
+        isRecording = false
+    }
+
+    private func listen() {
+        if !listener.listen(for: isRecording ? nil : shortcut), let shortcut {
+            message = "Another app uses \(shortcut.text). Click the keyboard to choose other keys."
+        }
     }
 
     // MARK: - PIN
@@ -197,6 +234,7 @@ final class AppModel: ObservableObject {
     }
 
     private func handle(_ event: TransferEvent) {
+        lastUsed = .now
         if pinShown?.transfer == event.transfer { pinShown = nil }
         if pairRequest?.transfer == event.transfer { pairRequest = nil }
         var transfer = transfers.first { $0.id == event.transfer }
@@ -219,7 +257,13 @@ final class AppModel: ObservableObject {
         case .finished(let urls):
             transfer.state = .done
             transfer.received = urls
-            if event.isIncoming { NSSound(named: "Glass")?.play() }
+            if event.isIncoming { NSSound(named: "Glass")?.play() } else {
+                // Seen by then, and the Mac is ready for the next files.
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(6))
+                    self?.transfers.removeAll { $0.id == event.transfer }
+                }
+            }
         case .failed(.cancelled):
             transfers.removeAll { $0.id == event.transfer }
             return

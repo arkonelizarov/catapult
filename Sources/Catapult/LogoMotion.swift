@@ -1,6 +1,6 @@
 import AppKit
 
-/// Moves the menu bar logo: files fly through the hoop one after another while they are sent, and the hoop gives way to
+/// Moves the logo: files fly through the hoop one after another while they are sent, and the hoop gives way to
 /// each of them. When the sending ends, the last file settles in the hoop. It only runs while something moves.
 @MainActor final class LogoMotion {
     var onChange: (Logo.Pose) -> Void = { _ in }
@@ -17,7 +17,8 @@ import AppKit
             stop()
         } else if timer == nil, !isAtRest {
             last = CACurrentMediaTime()
-            let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] timer in
+                guard self != nil else { return timer.invalidate() }
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let now = CACurrentMediaTime()

@@ -57,14 +57,15 @@ MainActor.assumeIsolated {
     let names = ["MacBook Air", "Mac mini", "Mac Studio", "iMac in the kitchen", "MacBook Pro"]
     let many = names.enumerated().map { $1 == "Mac mini" ? transfer(.moving, 62) : Row(id: $1, name: $1, caption: "Drop files here") }
     let shots = [
-        shoot(AppModel([])), shoot(AppModel([air, mini])), sending, shoot(AppModel(many)),
+        shoot(AppModel([])), shoot(AppModel([air, mini])), sending, shoot(AppModel(many)), shoot(AppModel([air])), shoot(AppModel([transfer(.done, 100)])),
         shoot(AppModel([transfer(.waiting, 0), air])), shoot(AppModel([air], pairRequest: PairRequest(name: "Mac mini"))),
-        shoot(AppModel([mini], pinShown: PINShown(name: "Mac mini", pin: "482153"))),
+        shoot(AppModel([mini], pinShown: PINShown(name: "Mac mini", pin: "4821"))),
         shoot(AppModel([air], pinAsked: PINAsked(name: "Mac mini", isRetry: false))),
         shoot(AppModel([], isNetworkDenied: true)),
         shoot(AppModel([air, mini], message: "Allow Catapult in System Settings → General → Login Items.")),
         shoot(AppModel([air, transfer(.moving, 62)]), dark: true),
         shoot(AppModel([air], pairRequest: PairRequest(name: "Mac mini")), dark: true),
+        shoot(AppModel([transfer(.moving, 62)]), dark: true), shoot(AppModel(Array(many.prefix(3)))),
     ]
     precondition(Set(shots.map(\.size.height)).count == 1, "The window must not change its size.")
     let columns = 4, lines = (shots.count + 3) / 4, cell = shots[0].size
