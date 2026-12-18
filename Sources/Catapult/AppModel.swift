@@ -32,8 +32,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Opens the window without taking the keyboard from the app in front.
+    /// Opens the window for something the person at this Mac has started. Typing goes there.
     var onNeedsWindow: () -> Void = {}
+    /// Opens it for a question from another Mac: typing stays where it was.
+    var onQuestion: () -> Void = {}
     var close: () -> Void = {}
     @Published var isWindowOpen = false {
         didSet {
@@ -245,7 +247,7 @@ final class AppModel: ObservableObject {
             onNeedsWindow()
         case .wantsToPair:
             pairRequest = PairRequest(transfer: event.transfer, name: event.peerName)
-            onNeedsWindow()
+            onQuestion()
         case .waiting: transfer.state = .waiting
         case .paired: break
         case .leftOut(let links): transfer.leftOut = links

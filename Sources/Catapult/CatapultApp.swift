@@ -29,6 +29,7 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         item.button?.window?.delegate = self
         panel.onClose = { [weak self] in self?.hide() }
         model.onNeedsWindow = { [weak self] in self?.show() }
+        model.onQuestion = { [weak self] in self?.show(takingKeys: false) }
         model.close = { [weak self] in self?.hide() }
         model.listener.onPress = { [weak self] in self?.toggle() }
         watching = model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.updateIcon() }
@@ -62,10 +63,10 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
 
     @objc private func toggle() { panel.isVisible ? hide() : show() }
 
-    private func show() {
-        guard !panel.isVisible else { return panel.makeKeyAndOrderFront(nil) }
+    private func show(takingKeys: Bool = true) {
+        guard !panel.isVisible else { return panel.bring(takingKeys: takingKeys) }
         guard let icon = item.button?.window?.frame, let screen = item.button?.window?.screen ?? .main else { return }
-        panel.open(below: icon, on: screen)
+        panel.open(below: icon, on: screen, takingKeys: takingKeys)
         model.isWindowOpen = true
         if keys == nil {
             keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -139,12 +140,14 @@ final class Panel: NSPanel {
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { onClose() }
 
-    func open(below icon: NSRect, on screen: NSScreen) {
+    func bring(takingKeys: Bool) { takingKeys ? makeKeyAndOrderFront(nil) : orderFrontRegardless() }
+
+    func open(below icon: NSRect, on screen: NSScreen, takingKeys: Bool) {
         let width = contentViewController?.preferredContentSize.width ?? 360
         let x = min(max(icon.midX - width / 2, screen.visibleFrame.minX + 8), screen.visibleFrame.maxX - width - 8)
         top = NSPoint(x: x, y: min(icon.minY, screen.visibleFrame.maxY) - 6)
         fit()
-        makeKeyAndOrderFront(nil)
+        bring(takingKeys: takingKeys)
     }
 
     /// Grows downwards: the top stays where it is.

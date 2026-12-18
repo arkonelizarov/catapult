@@ -285,6 +285,8 @@ private struct MessageLabel: View {
 private struct PairQuestion: View {
     let request: PairRequest
     let answer: (Bool) -> Void
+    /// Not at once: a click meant for what was here before must not answer.
+    @State private var isReady = false
 
     var body: some View {
         VStack(spacing: 22) {
@@ -297,8 +299,14 @@ private struct PairQuestion: View {
                 Button { answer(true) } label: { Text("Show PIN").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
             }
             .controlSize(.large)
+            .allowsHitTesting(isReady)
         }
         .frame(maxHeight: .infinity)
+        .task(id: request) {
+            isReady = false
+            try? await Task.sleep(for: .seconds(0.8))
+            isReady = !Task.isCancelled
+        }
     }
 }
 
