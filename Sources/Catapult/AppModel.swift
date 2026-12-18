@@ -173,6 +173,7 @@ final class AppModel: ObservableObject {
 
     /// nil turns it off.
     func use(_ new: Shortcut?) {
+        message = nil
         shortcut = new
         UserDefaults.standard.set(new.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: "shortcut")
         isRecording = false
@@ -297,12 +298,13 @@ final class AppModel: ObservableObject {
     private func updateLoginItem() {
         let service = SMAppService.mainApp, isWanted = autoLaunch
         guard isWanted != (service.status == .enabled) else { return }
+        message = nil
         do {
             if isWanted { try service.register() } else { try service.unregister() }
         } catch { NSLog("Catapult could not change the login item: %@", error.localizedDescription) }
         guard isWanted != (service.status == .enabled) else { return }
         // Once turned off in System Settings, it can only be allowed again there.
-        message = isWanted ? "Allow Catapult in System Settings → General → Login Items." : "Could not turn Auto-launch off."
+        message = isWanted ? "Allow Catapult in System Settings → General → Login Items." : "Could not change Auto-launch."
         // After this change is done, so that the window notices the second one.
         Task { readLoginItem() }
     }
