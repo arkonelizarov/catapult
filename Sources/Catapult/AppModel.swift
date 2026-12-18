@@ -58,11 +58,14 @@ final class AppModel: ObservableObject {
     private var node: Node?
     private var answer: CheckedContinuation<String?, Never>?
     private let updater: Updater
-    private let login = LoginHandover(defaults: .standard, isOn: { SMAppService.mainApp.status == .enabled },
-                                      isListed: { [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) },
-                                      register: { try SMAppService.mainApp.register() }, unregister: { try SMAppService.mainApp.unregister() })
+    private nonisolated static let identifier = Bundle.main.bundleIdentifier ?? "co.superdone.catapult"
+    /// The key and the paired Macs are kept under this name.
+    private nonisolated static let dataFolder = URL.applicationSupportDirectory.appending(path: identifier)
+    private let former = FormerName(settings: UserDefaults.standard, former: UserDefaults.standard.persistentDomain(forName: FormerName.identifier) ?? [:],
+                                    folder: AppModel.dataFolder, formerFolder: .applicationSupportDirectory.appending(path: "Catapult"))
 
     init() {
+        former.takeSettings()
         autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
         let saved = UserDefaults.standard.data(forKey: "shortcut")
         shortcut = saved == nil ? .standard : saved.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
@@ -71,22 +74,23 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
-        if UserDefaults.standard.bool(forKey: "started") {
-            // An update to the renamed Catapult may have been cut off.
-            takeLoginBack()
-        } else {
+        if UserDefaults.standard.bool(forKey: "started") { readLoginItem() } else {
+            if former.isDue, former.autoLaunch != true {
+                // Not turned on again for someone who may have turned it off.
+                autoLaunch = false
+                if former.autoLaunch == nil { tellOnce("Turn on Auto-launch to receive files after a restart.") }
+            } else { updateLoginItem() }
             UserDefaults.standard.set(true, forKey: "started")
-            updateLoginItem()
         }
-        updater.onRename = { [weak self] in self?.login.leave() }
-        updater.onRenameFailed = { [weak self] in self?.takeLoginBack() }
         updater.onNote = { [weak self] in self?.updateNote = $0 }
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false },
                       canRestart: { [weak self] in self?.isUnused ?? false })
         listen()
         do {
-            let folder = URL.applicationSupportDirectory.appending(path: "Catapult")
-            let store = try DeviceStore(folder: folder, keychainService: Bundle.main.bundleIdentifier ?? "Catapult")
+            try former.takeList()
+            let store = try DeviceStore(folder: Self.dataFolder, keychainService: Self.identifier, replacesUnreadableKey: former.isDue)
+            leaveFormerName(store)
+            if let notice = UserDefaults.standard.string(forKey: "notice") { message = notice }
             let name = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
             let node = Node(store: store, name: name, folder: { Self.folder }, askPIN: { [weak self] peer, attempt in
                 await self?.askPIN(peer, isRetry: attempt > 1)
@@ -98,6 +102,29 @@ final class AppModel: ObservableObject {
             Task { [weak self] in for await event in node.events { self?.handle(event) } }
             Task { [weak self] in for await found in node.discovery { self?.handle(found) } }
         } catch { message = error.localizedDescription }
+    }
+
+    private func leaveFormerName(_ store: DeviceStore) {
+        guard former.isDue else { return }
+        if store.hasNewKey, !store.paired.isEmpty { tellOnce("Pair your Macs again: this Mac has a new key.") }
+        tellOnce("If macOS asks, allow the local network again, so that Catapult finds your Macs.")
+        former.finish {
+            // What has been taken over must be on the disk first.
+            guard UserDefaults.standard.synchronize() else { return }
+            UserDefaults.standard.removePersistentDomain(forName: FormerName.identifier)
+            if !store.hasNewKey { MacKey.remove(service: FormerName.identifier) }
+            for folder in ["Caches", "HTTPStorages"] {
+                // Made by macOS for every app. Usually empty, and of no use now.
+                try? FileManager.default.removeItem(at: .libraryDirectory.appending(path: folder).appending(path: FormerName.identifier))
+            }
+        }
+    }
+
+    /// Shown until the window has been open once, also after a restart.
+    private func tellOnce(_ text: String) {
+        let told = UserDefaults.standard.string(forKey: "notice")
+        guard told?.contains(text) != true else { return }
+        UserDefaults.standard.set([told, text].compactMap { $0 }.joined(separator: " "), forKey: "notice")
     }
 
     // MARK: - What the window shows
@@ -122,6 +149,7 @@ final class AppModel: ObservableObject {
         transfers.removeAll { !$0.isActive }
         waiting = []
         message = nil
+        UserDefaults.standard.removeObject(forKey: "notice")
     }
 
     // MARK: - Sending
@@ -285,13 +313,7 @@ final class AppModel: ObservableObject {
         transfers.append(transfer)
     }
 
-    private func takeLoginBack() {
-        if !login.takeBack() { message = "Could not change Auto-launch." }
-        readLoginItem()
-    }
-
     private func readLoginItem() {
-        login.remember()
         let isOn = SMAppService.mainApp.status == .enabled
         if autoLaunch != isOn { autoLaunch = isOn }
     }

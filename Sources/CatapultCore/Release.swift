@@ -32,12 +32,10 @@ public struct Release: Equatable, Sendable {
     }
 
     /// Read from the disk every time. `Bundle` remembers its first answer for a path.
-    public static func version(of app: URL) -> Version? { info(of: app, "CFBundleShortVersionString").flatMap(Version.init) }
-    public static func identifier(of app: URL) -> String? { info(of: app, "CFBundleIdentifier") }
-
-    private static func info(of app: URL, _ key: String) -> String? {
+    public static func version(of app: URL) -> Version? {
         guard let data = try? Data(contentsOf: app.appending(path: "Contents/Info.plist")),
-              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return nil }
-        return info[key] as? String
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let version = info["CFBundleShortVersionString"] as? String else { return nil }
+        return Version(version)
     }
 }
