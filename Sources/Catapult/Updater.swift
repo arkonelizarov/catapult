@@ -18,6 +18,8 @@ final class Updater {
         settings.httpCookieStorage = nil
         settings.httpShouldSetCookies = false
         settings.urlCache = nil
+        // A download that takes longer is given up, and tried again at the next check.
+        settings.timeoutIntervalForResource = 600
         return URLSession(configuration: settings)
     }()
     private var isRunning = false

@@ -1,7 +1,16 @@
 import Foundation
 
 struct Begin: Codable, Sendable { var title = ""; var files = 0; var bytes: Int64 = 0 }
-struct Reply: Codable { let problem: String? }
+struct Reply: Codable {
+    let problem: String?
+
+    /// Throws what the other Mac says is wrong, if anything.
+    func check() throws {
+        guard let problem else { return }
+        let text = Handshake.shown(problem, limit: 200)
+        throw text.isEmpty ? CatapultError.declined : .refused(text)
+    }
+}
 
 struct Entry: Codable, Sendable {
     enum Kind: String, Codable, Sendable { case file, folder, link }
@@ -93,9 +102,7 @@ struct Outbox: Sendable {
     }
 
     private static func expectOK(_ channel: SecureChannel) async throws {
-        if let problem = try await channel.receive(.reply, as: Reply.self).problem {
-            throw CatapultError.refused(String(problem.prefix(200)))
-        }
+        try await channel.receive(.reply, as: Reply.self).check()
     }
 
     private func stream(to channel: SecureChannel, progress: @Sendable (Int64) -> Void) async throws {
