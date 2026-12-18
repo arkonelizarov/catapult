@@ -9,6 +9,8 @@ final class Updater {
     private let repository: String
     private let team: String
     private let bundleID = Bundle.main.bundleIdentifier ?? ""
+    /// The next release gets this identifier, so this one must accept it too.
+    nonisolated private static let nextID = "co.superdone.catapult"
     private let current = Version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") ?? Version("0")!
     private var isRunning = false
     private var clearing: Task<Void, Never>?
@@ -116,12 +118,12 @@ final class Updater {
         return app
     }
 
-    /// Same identifier, same team, Developer ID, notarized, every nested part intact, and the version
+    /// This identifier or the next one, same team, Developer ID, notarized, every nested part intact, and the version
     /// the release promised.
     nonisolated private func verify(_ app: URL, version: Version) async throws {
         var code: SecStaticCode?
         var requirement: SecRequirement?
-        let text = "anchor apple generic and identifier \"\(bundleID)\" and certificate leaf[subject.OU] = \"\(team)\""
+        let text = "anchor apple generic and (identifier \"\(bundleID)\" or identifier \"\(Self.nextID)\") and certificate leaf[subject.OU] = \"\(team)\""
             + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists and notarized"
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else {
@@ -137,6 +139,12 @@ final class Updater {
     /// Swaps the app in place and opens the new copy quietly, once this one is gone.
     private func install(_ app: URL) throws {
         let installed = Bundle.main.bundleURL
+        if bundleID != Self.nextID, Release.identifier(of: app) == Self.nextID {
+            // Without the key the new copy still works, but the Macs must be paired again.
+            do { try KeyHandover.leaveKey(of: bundleID, for: Self.nextID, readableBy: app) } catch {
+                NSLog("Catapult update: %@", error.localizedDescription)
+            }
+        }
         _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
         let reopen = Process()
         reopen.executableURL = URL(filePath: "/bin/sh")
