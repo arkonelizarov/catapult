@@ -47,7 +47,7 @@ struct Inbox: Sendable {
     }
 
     private func unpack(_ channel: SecureChannel, into staging: URL, limit: Int64, progress: @Sendable (Int64) -> Void) async throws -> [URL] {
-        var received: Int64 = 0, count = 0
+        var received: Int64 = 0, count = 0, folderPaths = Set<String>()
         var names: [String] = [], links: [(URL, String)] = [], folders: [(URL, Entry)] = []
         while true {
             let message = try await channel.receive()
@@ -57,13 +57,17 @@ struct Inbox: Sendable {
             count += 1
             guard count <= Entry.limit else { throw CatapultError.tooMany }
             let parts = try Self.parts(of: entry.path)
-            if parts.count == 1 { names.append(parts[0]) }
+            if parts.count == 1 { names.append(parts[0]) } else {
+                // Only into a real folder of this delivery, never through a link: where an item lies is what its path says.
+                guard folderPaths.contains(parts.dropLast().joined(separator: "/")) else { throw CatapultError.badData }
+            }
             let url = parts.reduce(staging) { $0.appending(path: $1) }
             switch entry.kind {
             case .folder:
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
                 try quarantine(url.path)
                 folders.append((url, entry))
+                folderPaths.insert(entry.path)
             case .link:
                 // Made last, so that no file can be written through one to another place.
                 guard let target = entry.target, Entry.staysInside(target, from: parts) else { throw CatapultError.badData }

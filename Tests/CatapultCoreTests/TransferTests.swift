@@ -427,6 +427,31 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
         #expect(b.inboxNames.isEmpty && !FileManager.default.fileExists(atPath: b.root.appending(path: "evil").path))
     }
 
+    /// Every item must lie in a folder that came in the same delivery, not in a link or in nothing.
+    @Test(arguments: [Entry.Kind.link, .folder, .file]) func acceptsOnlyItemsInReceivedFolders(kind: Entry.Kind) async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        let before = try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted()
+        let (wire, channel) = try await greet(a, port: port)
+        try await channel.send(.begin, json: Begin(title: "T", files: 0, bytes: 0))
+        _ = try await channel.receive(.reply)
+        for folder in ["T", "T/d", "T/d/e"] { try await channel.send(.entry, json: Entry(path: folder, kind: .folder)) }
+        try await channel.send(.entry, json: Entry(path: "T/d/e/up", kind: .link, target: "../.."))
+        if kind == .link {
+            try? await channel.send(.entry, json: Entry(path: "T/d/e/up/x", kind: .link, target: "../../.."))
+            try? await channel.send(.entry, json: Entry(path: "T/x/outside", kind: .link, target: "a"))
+        } else {
+            try? await channel.send(.entry, json: Entry(path: "T/d/e/up/x", kind: kind))
+        }
+        try? await channel.send(.end)
+        _ = try? await channel.receive(.reply)
+        wire.close()
+        #expect(await b.end() == .failure(.badData))
+        #expect(b.inboxNames.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted() == before)
+    }
+
     @Test func givesUpWhenNobodyAnswers() async throws {
         let a = try Mac("A"), b = try Mac("B")
         await a.node.send([try a.file("x", Data("x".utf8))], to: b.peer(port: 1))
