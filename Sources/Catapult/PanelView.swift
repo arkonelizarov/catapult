@@ -1,3 +1,4 @@
+import CatapultCore
 import SwiftUI
 
 enum FooterItem { case folder, shortcut, launch, update, quit }
@@ -41,7 +42,7 @@ struct PanelView: View {
             PINField(asked: asked) { model.enter($0) }.id(asked.id)
         } else if model.rows.isEmpty {
             VStack(spacing: 12) {
-                LogoShape(pose: .init()).fill(.tertiary).frame(width: 64, height: 64).clipped().accessibilityHidden(true)
+                PortalView(state: PortalState(isRunning: model.isWindowOpen)).frame(height: 88).accessibilityHidden(true)
                 Text(model.isNetworkDenied ? "Turn on Catapult in System Settings → Privacy & Security → Local Network."
                      : "Open Catapult on your other Mac.")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -152,7 +153,7 @@ private struct FooterButton: View {
     }
 }
 
-/// One Mac. Drop files on it, or click it to choose some. They fly through its hoop, and it fills up with lime.
+/// One Mac. Drop files on it, or click it to choose some. They fly through its portal, and it fills up with lime.
 private struct MacTile: View {
     @ObservedObject var model: AppModel
     let row: Row
@@ -163,9 +164,11 @@ private struct MacTile: View {
 
     var body: some View {
         Button { model.choose(row) } label: {
-            VStack(spacing: isLarge ? 12 : 5) {
-                FlyingLogo(isMoving: row.progress != nil, isDone: row.isDone, isOpen: isTargeted, isRunning: model.isWindowOpen)
-                    .frame(width: isLarge ? 76 : 34, height: isLarge ? 76 : 34)
+            VStack(spacing: isLarge ? 8 : 2) {
+                PortalView(state: PortalState(isOpen: isTargeted, isActive: row.isActive, progress: row.progress, isDone: row.isDone,
+                                              isHovered: isHovered, isRunning: model.isWindowOpen))
+                    .frame(height: model.rows.count == 1 ? 105 : isLarge ? 76 : 46)
+                    .accessibilityHidden(true)
                 VStack(spacing: 2) {
                     Text(row.name).font(isLarge ? .title3.weight(.semibold) : .callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     Text(isTargeted ? "Let go to send" : row.caption)
@@ -224,45 +227,6 @@ private struct MacTile: View {
     private var lime: Color { Color(nsColor: Logo.lime) }
     /// Darker in dark mode, where the text on it is white.
     private var strong: Double { colorScheme == .dark ? 0.42 : 0.75 }
-}
-
-/// The logo in a tile: an empty hoop that opens for a file held over it. Files fly through while they are sent.
-private struct FlyingLogo: View {
-    let isMoving: Bool, isDone: Bool, isOpen: Bool, isRunning: Bool
-    @State private var pose: Logo.Pose?
-    @State private var motion = LogoMotion()
-
-    var body: some View {
-        LogoShape(pose: pose ?? (isMoving ? .moving : isDone ? .ready : .init()), opening: isOpen ? 1.5 : 1)
-            .fill(.primary)
-            .animation(.spring(duration: 0.35, bounce: 0.35), value: isOpen)
-            .clipped()
-            .onAppear {
-                motion.onChange = { pose = $0 }
-                move()
-            }
-            .onChange(of: [isMoving, isDone, isRunning]) { move() }
-            .accessibilityHidden(true)
-    }
-
-    /// Nothing starts to move in a closed window.
-    private func move() {
-        if isRunning || pose != nil { motion.move(ready: isMoving || isDone, moving: isMoving && isRunning) }
-    }
-}
-
-private struct LogoShape: Shape {
-    var pose: Logo.Pose
-    var opening: CGFloat = 1
-    var animatableData: CGFloat { get { opening } set { opening = newValue } }
-
-    func path(in rect: CGRect) -> Path {
-        var pose = pose
-        pose.hoop *= opening
-        let side = min(rect.width, rect.height) / 100
-        let place = CGAffineTransform(a: side, b: 0, c: 0, d: -side, tx: rect.minX, ty: rect.maxY)
-        return Path(Logo.outline(pose)).applying(place)
-    }
 }
 
 /// Something the user should know, over the end of the list, until it is closed.
