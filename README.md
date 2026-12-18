@@ -4,9 +4,9 @@
 
 # Catapult
 
-**Throws files from one of your Macs to another.**
+**Stop looking for your Mac in AirDrop.**
 
-Drop a file on a Mac's name, and it lands there. No internet, no cloud.
+Press ⌥⌘S, drop a file, and it is on your other Mac.
 
 ### [Download for Mac](https://github.com/arkonelizarov/catapult/releases/latest/download/Catapult.zip)
 
@@ -14,7 +14,7 @@ Drop a file on a Mac's name, and it lands there. No internet, no cloud.
 
 </div>
 
-Catapult is a free, open-source Mac app that sends files and folders between your own Macs over the local network. It lives in the menu bar.
+Catapult is a free, open-source Mac app that sends files and folders between your own Macs over the local network. One shortcut opens it in any app, and your other Mac is always in the same place. Pair two Macs once, and files arrive without questions, encrypted, straight from Mac to Mac.
 
 ## What it does
 
