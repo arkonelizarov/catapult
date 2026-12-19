@@ -108,7 +108,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         let app = source.appending(path: "Catapult.app")
         try makeApp(app, version: version, identifier: identifier)
         try change(app)
-        try run("/usr/bin/ditto", "-c", "-k", "--norsrc", source.path, zip.path)
+        try run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", source.path, zip.path)
         return try Data(contentsOf: zip)
     }
 
@@ -295,7 +295,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         let source = folder.appending(path: "Some.app"), zip = folder.appending(path: "Some.zip")
         try files.createDirectory(at: source, withIntermediateDirectories: true)
         try content.write(to: source.appending(path: "big"))
-        try run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", source.path, zip.path)
+        try run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", source.path, zip.path)
         return zip
     }
 
@@ -344,6 +344,46 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         // Refused or put inside: either is fine.
         try? await Unpack.zip(zip, to: folder.appending(path: "in"), maxSize: 1000)
         #expect(!files.fileExists(atPath: folder.appending(path: "outside").path))
+    }
+
+    @Test func countsHiddenDataAndIgnoresRulesOfTheArchive() async throws {
+        let inner = folder.appending(path: "inner"), file = inner.appending(path: "file"), zip = folder.appending(path: "hidden.zip"), out = folder.appending(path: "out")
+        defer {
+            try? run("/bin/chmod", "-R", "-N", folder.path)
+            Unpack.remove(folder)
+        }
+        try files.createDirectory(at: inner.appending(path: "kept"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: file)
+        try Data("x".utf8).write(to: inner.appending(path: "kept/file"))
+        try Data(count: 3_000_000).write(to: file.appending(path: "..namedfork/rsrc"))
+        try run("/bin/chmod", "+a", "everyone deny delete,delete_child,writesecurity", inner.appending(path: "kept").path)
+        try run("/usr/bin/ditto", "-c", "-k", "--rsrc", "--acl", "--sequesterRsrc", inner.path, zip.path)
+        await #expect(throws: Unpack.Failure.tooLarge) { try await Unpack.zip(zip, to: out, maxSize: 1_000_000) }
+        Unpack.remove(out)
+        #expect(!files.fileExists(atPath: out.path))
+        // Without the limit in the way, the rules must not survive either.
+        try await Unpack.zip(zip, to: out, maxSize: 10_000_000)
+        #expect(files.fileExists(atPath: out.appending(path: "kept/file").path))
+        Unpack.remove(out)
+        #expect(!files.fileExists(atPath: out.path))
+    }
+
+    /// `FileManager` does not tell about files with such names.
+    @Test func countsAndRemovesWhatMacOSDoesNotShow() async throws {
+        defer { Unpack.remove(folder) }
+        let inner = folder.appending(path: "inner"), out = folder.appending(path: "out")
+        try files.createDirectory(at: inner.appending(path: "._locked"), withIntermediateDirectories: true)
+        try Data(count: 3_000_000).write(to: inner.appending(path: "._large"))
+        try Data("x".utf8).write(to: inner.appending(path: "._locked/file"))
+        let large = folder.appending(path: "large.zip"), locked = folder.appending(path: "locked.zip")
+        try run("/usr/bin/zip", "-q", large.path, "._large", in: inner)
+        await #expect(throws: Unpack.Failure.tooLarge) { try await Unpack.zip(large, to: out, maxSize: 1_000_000) }
+        try await Unpack.zip(large, to: out, maxSize: 3_000_000)
+        try files.setAttributes([.posixPermissions: 0o300], ofItemAtPath: inner.appending(path: "._locked").path)
+        try run("/usr/bin/zip", "-q", locked.path, "._locked", "._locked/file", in: inner)
+        await #expect(throws: Unpack.Failure.damaged) { try await Unpack.zip(locked, to: out, maxSize: 3_000_000) }
+        Unpack.remove(out)
+        #expect(!files.fileExists(atPath: out.path))
     }
 
     @Test func refusesAndRemovesALockedFolder() async throws {
