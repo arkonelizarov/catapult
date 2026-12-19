@@ -4,12 +4,11 @@ import Testing
 
 private final class FakeLogin: LoginItem {
     enum Refusal: Error { case no }
-    var state: LoginItemState, whenTurnedOn: LoginItemState, refuses: Bool, calls = 0
+    var state: LoginItemState, whenTurnedOn: LoginItemState, refuses: Bool, calls: [String] = []
     init(_ state: LoginItemState, whenTurnedOn: LoginItemState = .on, refuses: Bool = false) { (self.state, self.whenTurnedOn, self.refuses) = (state, whenTurnedOn, refuses) }
-    func turnOn() throws { try turn(whenTurnedOn) }
-    func turnOff() throws { try turn(.off) }
+    func turnOn() throws { calls.append("on"); try turn(whenTurnedOn) }
+    func turnOff() throws { calls.append("off"); try turn(.off) }
     private func turn(_ new: LoginItemState) throws {
-        calls += 1
         if !refuses { state = new }
         if refuses || new == .needsApproval { throw Refusal.no }
     }
@@ -46,6 +45,36 @@ private final class FakeLogin: LoginItem {
         for isReadOnly in [true, false] { #expect(AutoLaunch.atStart(settings, former: former(settings, [:]), isOnReadOnlyVolume: isReadOnly) == .leave) }
     }
 
+    @Test(arguments: [[:], ["autoLaunch": false], ["autoUpdate": true]])
+    func turnedOnInTheImageIsTurnedOnAgain(old: [String: Bool]) {
+        for wasStarted in [false, true] {
+            let settings = Memory()
+            func start(isOnReadOnlyVolume: Bool) -> AutoLaunch.Start {
+                AutoLaunch.atStart(settings, former: former(settings, old), isOnReadOnlyVolume: isOnReadOnlyVolume)
+            }
+            if wasStarted { _ = start(isOnReadOnlyVolume: false) }
+            AutoLaunch.remember(true, in: settings, isOnReadOnlyVolume: true)
+            #expect(start(isOnReadOnlyVolume: true) == .leave)
+            #expect(start(isOnReadOnlyVolume: false) == .turnOn, "The image may be gone at login")
+            #expect(start(isOnReadOnlyVolume: false) == .leave)
+            // Turned off in the image, also after it was turned on there.
+            AutoLaunch.remember(true, in: settings, isOnReadOnlyVolume: true)
+            AutoLaunch.remember(false, in: settings, isOnReadOnlyVolume: true)
+            #expect(start(isOnReadOnlyVolume: true) == .leave && start(isOnReadOnlyVolume: false) == .leave, "Turned off stays off")
+        }
+        // In an ordinary place the login item itself says it all.
+        let settings = Memory()
+        for isOn in [true, false] { AutoLaunch.remember(isOn, in: settings, isOnReadOnlyVolume: false) }
+        #expect(settings.values.isEmpty)
+    }
+
+    @Test func replacesALoginItemThatIsAlreadyThere() {
+        let item = FakeLogin(.on)
+        #expect(AutoLaunch.set(true, item) == nil && item.calls == ["off", "on"] && item.state == .on)
+        let stuck = FakeLogin(.on, refuses: true)
+        #expect(AutoLaunch.set(true, stuck) == "Could not change Auto-launch." && stuck.calls == ["off"], "It may still lead to the image")
+    }
+
     /// A real image: macOS does not call its own system volume read-only.
     @Test func knowsAReadOnlyVolume() throws {
         let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "catapult-place-" + UUID().uuidString)
@@ -70,8 +99,8 @@ private final class FakeLogin: LoginItem {
         #expect(AutoLaunch.set(true, FakeLogin(.needsApproval, refuses: true)) == allow)
         #expect(AutoLaunch.set(true, FakeLogin(.off, refuses: true)) == failed)
         #expect(AutoLaunch.set(false, FakeLogin(.on, refuses: true)) == failed)
-        for (isOn, item) in [(true, FakeLogin(.on)), (false, FakeLogin(.off)), (false, FakeLogin(.needsApproval))] {
-            #expect(AutoLaunch.set(isOn, item) == nil && item.calls == 0, "There is nothing to change.")
+        for item in [FakeLogin(.off), FakeLogin(.needsApproval)] {
+            #expect(AutoLaunch.set(false, item) == nil && item.calls.isEmpty, "There is nothing to change.")
         }
     }
 }

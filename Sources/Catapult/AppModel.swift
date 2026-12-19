@@ -24,7 +24,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var updateNote: String?
     /// On from the first start. After that it shows what macOS says, because it can also be turned off in System Settings.
     @Published var autoLaunch = true {
-        didSet { if autoLaunch != oldValue { updateLoginItem() } }
+        didSet { if autoLaunch != oldValue { chooseAutoLaunch() } }
     }
     /// Install new versions by itself. Turning it on checks at once.
     @Published var autoUpdate: Bool {
@@ -83,7 +83,7 @@ final class AppModel: ObservableObject {
 
     func start() {
         switch AutoLaunch.atStart(UserDefaults.standard, former: former, isOnReadOnlyVolume: isOnReadOnlyVolume) {
-        case .turnOn: updateLoginItem()
+        case .turnOn: updateLoginItem()   // `autoLaunch` is on until the login item has been read.
         case .leave: readLoginItem()
         case .leaveAndTell:
             readLoginItem()
@@ -364,9 +364,15 @@ final class AppModel: ObservableObject {
         if autoLaunch != isOn { autoLaunch = isOn }
     }
 
+    /// The user turned it on or off. Nothing to do if the icon only follows macOS.
+    private func chooseAutoLaunch() {
+        guard autoLaunch != (loginItem.state == .on) else { return }
+        AutoLaunch.remember(autoLaunch, in: UserDefaults.standard, isOnReadOnlyVolume: isOnReadOnlyVolume)
+        updateLoginItem()
+    }
+
     /// Makes macOS do what the icon says, and then the icon say what is true.
     private func updateLoginItem() {
-        guard autoLaunch != (loginItem.state == .on) else { return }
         message = AutoLaunch.set(autoLaunch, loginItem)
         // After this change is done, so that the window notices the second one.
         if message != nil { Task { readLoginItem() } }

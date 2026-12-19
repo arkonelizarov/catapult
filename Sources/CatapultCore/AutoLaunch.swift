@@ -30,8 +30,10 @@ public enum AutoLaunch {
     /// Turned on at the very first start, and never again: after that the user decides, here or in System Settings.
     /// On a read-only volume nothing is turned on, and the first start is still to come.
     public static func atStart(_ settings: any Settings, former: FormerName, isOnReadOnlyVolume: Bool) -> Start {
-        guard !isOnReadOnlyVolume, settings.object(forKey: "started") == nil else { return .leave }
+        let started = settings.object(forKey: "started"), isTurnedOnElsewhere = started as? Bool == false
+        guard !isOnReadOnlyVolume, started == nil || isTurnedOnElsewhere else { return .leave }
         settings.set(true, forKey: "started")
+        if isTurnedOnElsewhere { return .turnOn }
         guard former.isDue else { return .turnOn }
         return switch former.autoLaunch {
         case true?: .turnOn
@@ -40,12 +42,24 @@ public enum AutoLaunch {
         }
     }
 
+    /// Call this when the user turns Auto-launch on or off. Turned on from a disk image, the login item may lead to the
+    /// image, so the first start from an ordinary place has to make a new one. Turned off stays off.
+    public static func remember(_ on: Bool, in settings: any Settings, isOnReadOnlyVolume: Bool) {
+        if isOnReadOnlyVolume { settings.set(!on, forKey: "started") }
+    }
+
     /// Returns what to tell the user when macOS refuses, or nil.
     public static func set(_ on: Bool, _ item: some LoginItem) -> String? {
-        guard on != (item.state == .on) else { return nil }
-        // What macOS does counts, not what it reports.
-        do { if on { try item.turnOn() } else { try item.turnOff() } } catch {
-            NSLog("Catapult could not change Auto-launch: %@", error.localizedDescription)
+        do {
+            // Also before turning it on: a login item that is there already may lead to a disk image that was ejected.
+            if item.state == .on { try item.turnOff() }
+        } catch {
+            NSLog("Catapult could not remove the login item: %@", error.localizedDescription)
+            return "Could not change Auto-launch."
+        }
+        // What macOS does counts here, not what it reports.
+        do { if on { try item.turnOn() } } catch {
+            NSLog("Catapult could not turn on Auto-launch: %@", error.localizedDescription)
         }
         switch item.state {
         case .on where on, .off where !on, .needsApproval where !on: return nil

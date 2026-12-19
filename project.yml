@@ -33,6 +33,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: Copyright © 2026 Catapult authors. MIT License.
         NSLocalNetworkUsageDescription: Catapult finds your other Macs on the local network and sends files straight to them.
         NSBonjourServices: [_catapult._tcp]
         CatapultTeam: $(DEVELOPMENT_TEAM)
