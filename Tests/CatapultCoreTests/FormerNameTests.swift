@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import CatapultCore
 
-private final class Memory: Settings {
+/// Settings in memory.
+final class Memory: Settings {
     var values: [String: Any] = [:]
     var isStuck = false
     func object(forKey key: String) -> Any? { values[key] }

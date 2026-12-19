@@ -1,44 +1,57 @@
-import AppKit
-import Security
-import CatapultCore
+import Foundation
 
 /// Installs new releases from GitHub by itself. A download is used only if it is signed with the
 /// same team's Developer ID, notarized by Apple and newer than this copy; otherwise it is ignored.
 @MainActor
-final class Updater {
+public final class Updater {
     private let repository: String
     private let team: String
-    private let bundleID = Bundle.main.bundleIdentifier ?? ""
-    private let current = Version(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") ?? Version("0")!
+    private let current: Version
+    private let installed: URL
+    private nonisolated let requirement: String
+    private nonisolated let session: URLSession
+    private let reopen: (URL) throws -> Void
+    private let quit: () -> Void
     /// Nothing is kept between requests: no cookies and no cache.
-    private let session: URLSession = {
+    static var network: URLSessionConfiguration {
         let settings = URLSessionConfiguration.ephemeral
         settings.httpCookieStorage = nil
         settings.httpShouldSetCookies = false
         settings.urlCache = nil
         // A download that takes longer is given up, and tried again at the next check.
         settings.timeoutIntervalForResource = 600
-        return URLSession(configuration: settings)
-    }()
+        return settings
+    }
     private var isRunning = false
     private var clearing: Task<Void, Never>?
     private var isEnabled: @MainActor () -> Bool = { false }
     private var canRestart: @MainActor () -> Bool = { false }
     /// What the updater is doing, in a few words, or nil when there is nothing to say.
-    var onNote: (String?) -> Void = { _ in }
+    public var onNote: (String?) -> Void = { _ in }
 
     /// Tells the new copy that an update opened it, so it shows no window.
-    static let quietly = "--quietly"
+    public static let quietly = "--quietly"
 
-    init(repository: String, team: String) {
-        self.repository = repository
-        self.team = team
+    /// `app` is the running copy. `quit` ends it.
+    public convenience init(app: Bundle, repository: String, team: String, quit: @escaping () -> Void) {
+        let version = app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        self.init(repository: repository, team: team, current: Version(version) ?? Version("0")!, installed: app.bundleURL,
+                  requirement: Signature.requirement(identifier: app.bundleIdentifier ?? "", team: team), network: Self.network,
+                  reopen: { try Reopen.start($0, argument: Self.quietly) }, quit: quit)
     }
 
+    init(repository: String, team: String, current: Version, installed: URL, requirement: String, network: URLSessionConfiguration,
+         reopen: @escaping (URL) throws -> Void, quit: @escaping () -> Void) {
+        (self.repository, self.team, self.current, self.installed) = (repository, team, current, installed)
+        (self.requirement, self.reopen, self.quit) = (requirement, reopen, quit)
+        session = URLSession(configuration: network)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
     /// Checks a minute after launch and then every hour, while `isEnabled` says so.
-    func start(isEnabled: @escaping @MainActor () -> Bool, canRestart: @escaping @MainActor () -> Bool) {
-        self.isEnabled = isEnabled
-        self.canRestart = canRestart
+    public func start(isEnabled: @escaping @MainActor () -> Bool, canRestart: @escaping @MainActor () -> Bool) {
+        allow(isEnabled: isEnabled, canRestart: canRestart)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(60))
             while let self {
@@ -48,8 +61,13 @@ final class Updater {
         }
     }
 
+    func allow(isEnabled: @escaping @MainActor () -> Bool, canRestart: @escaping @MainActor () -> Bool) {
+        self.isEnabled = isEnabled
+        self.canRestart = canRestart
+    }
+
     /// Looks for a newer release right now and installs it.
-    func check() async {
+    public func check() async {
         guard !repository.isEmpty, !team.isEmpty, isEnabled(), !isRunning else { return }
         isRunning = true
         defer { isRunning = false }
@@ -61,7 +79,7 @@ final class Updater {
             let release = try await latestRelease()
             if current < release.version {
                 // Also when macOS runs a fresh download from a read-only place.
-                guard FileManager.default.isWritableFile(atPath: Bundle.main.bundleURL.deletingLastPathComponent().path) else {
+                guard FileManager.default.isWritableFile(atPath: installed.deletingLastPathComponent().path) else {
                     onNote("Move Catapult to Applications to update")
                     return
                 }
@@ -69,7 +87,7 @@ final class Updater {
                 let app = try await download(release, to: folder)
                 try await verify(app, version: release.version)
                 try await Update.whenUnused(isEnabled: isEnabled, canRestart: canRestart,
-                                            check: { try await verify(app, version: release.version) }, install: { try install(app) })
+                                            check: { try await verify(app, version: release.version) }, install: { try install(app, from: folder) })
                 onNote(nil)
                 return
             }
@@ -107,48 +125,29 @@ final class Updater {
         let zip = try await fetch(URLRequest(url: release.zip), limit: release.size)
         guard zip.count == release.size else { throw CatapultError.file("The download failed.") }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appending(path: "Catapult.zip")
+        let file = folder.appending(path: "Catapult.zip"), unpacked = folder.appending(path: "unpacked")
         try zip.write(to: file)
-        let unzip = Process()
-        unzip.executableURL = URL(filePath: "/usr/bin/ditto")
-        unzip.arguments = ["-x", "-k", file.path, folder.path]
-        try unzip.run()
-        unzip.waitUntilExit()
-        let app = folder.appending(path: "Catapult.app")
-        guard unzip.terminationStatus == 0, FileManager.default.fileExists(atPath: app.path) else {
+        try await Unpack.zip(file, to: unpacked, maxSize: Release.maxSize)
+        guard try FileManager.default.contentsOfDirectory(atPath: unpacked.path) == ["Catapult.app"],
+              let app = Unpack.app(named: "Catapult.app", in: unpacked) else {
             throw CatapultError.file("The download is not a Catapult app.")
         }
         return app
     }
 
-    /// Same identifier, same team, Developer ID, notarized, every nested part intact, and the version
-    /// the release promised.
+    /// The right signature, and the version the release promised.
     nonisolated private func verify(_ app: URL, version: Version) async throws {
-        var code: SecStaticCode?
-        var requirement: SecRequirement?
-        let text = "anchor apple generic and identifier \"\(bundleID)\" and certificate leaf[subject.OU] = \"\(team)\""
-            + " and certificate 1[field.1.2.840.113635.100.6.2.6] exists and notarized"
-        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else {
-            throw CatapultError.file("Could not check the download.")
-        }
-        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate)
-        guard SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
-            throw CatapultError.file("The download is not signed by Catapult's developer.")
-        }
+        try Signature.check(app, requirement: requirement)
         guard Release.version(of: app) == version else { throw CatapultError.file("The download is not the expected version.") }
     }
 
-    /// Swaps the app in place and opens the new copy quietly, once this one is gone.
-    private func install(_ app: URL) throws {
-        let installed = Bundle.main.bundleURL
+    /// Swaps the app in one step, and opens the new copy quietly once this one is gone. If the swap fails, the old
+    /// copy stays as it was.
+    private func install(_ app: URL, from folder: URL) throws {
         _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
-        let reopen = Process()
-        reopen.executableURL = URL(filePath: "/bin/sh")
-        reopen.arguments = ["-c", Reopen.script(), installed.path, String(ProcessInfo.processInfo.processIdentifier), Self.quietly]
-        try reopen.run()
+        try reopen(installed)
         // Quitting skips the usual cleanup.
-        try? FileManager.default.removeItem(at: app.deletingLastPathComponent())
-        NSApp.terminate(nil)
+        try? FileManager.default.removeItem(at: folder)
+        quit()
     }
 }

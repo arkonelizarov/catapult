@@ -5,7 +5,7 @@ import Testing
 
 /// Random numbers that can be repeated. To repeat a failure, start the tests with the seed it names:
 /// `TEST_RUNNER_CATAPULT_SEED=123 scripts/build.sh --test`
-private struct Dice: RandomNumberGenerator {
+struct Dice: RandomNumberGenerator {
     let seed: UInt64
     private var state: UInt64
 

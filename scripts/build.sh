@@ -7,6 +7,16 @@ cd "$(dirname "$0")/.."
 root=$PWD
 mkdir -p build/Catapult.iconset build/tools
 
+# macOS remembers every copy of an app that it sees, and could then open one of these at login instead of the one in
+# Applications.
+forget_copies() {
+	find "$root/build/xcode.noindex" "$root/build/release.noindex" -name Catapult.app -type d -prune \
+		-exec /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u {} \; >/dev/null 2>&1 || true
+}
+# Bash 3.2 would report success after an unset variable, so the script says itself that it got to its end.
+finished=
+trap 'code=$?; forget_copies; [[ $code != 0 || -n $finished ]] || code=1; exit $code' EXIT
+
 if [[ ${1:-} == --screenshots ]]; then
 	xcodegen generate --quiet
 	xcodebuild build -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
@@ -14,7 +24,9 @@ if [[ ${1:-} == --screenshots ]]; then
 	products=build/xcode.noindex/Build/Products/Release
 	swiftc -swift-version 6 -target arm64-apple-macos14.0 -I "$products" -L "$products" -lCatapultCore -o build/tools/screenshot \
 		Sources/Catapult/{FooterIcons,Logo,LogoMotion,PanelView,Portal,PortalView,Shortcut,Transfer}.swift scripts/screenshot/*.swift
-	exec build/tools/screenshot docs
+	build/tools/screenshot docs
+	finished=1
+	exit
 fi
 
 swiftc -swift-version 6 -parse-as-library -o build/tools/icon Sources/Catapult/Logo.swift scripts/icon.swift
@@ -23,7 +35,9 @@ iconutil -c icns build/Catapult.iconset -o build/Catapult.icns
 xcodegen generate --quiet
 
 if [[ ${1:-} == --test ]]; then
-	exec xcodebuild test -quiet -project Catapult.xcodeproj -scheme Tests -destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex
+	xcodebuild test -quiet -project Catapult.xcodeproj -scheme Tests -destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex
+	finished=1
+	exit
 fi
 
 if [[ ${1:-} == --release ]]; then
@@ -49,7 +63,8 @@ if [[ ${1:-} == --release ]]; then
 			codesign --verify --deep --strict build/release.noindex/unzipped/Catapult.app ||
 				{ rm build/Catapult.zip; echo "The signature does not survive unzip." >&2; exit 1; }
 			echo "Ready: build/Catapult.zip"
-			exit 0
+			finished=1
+			exit
 		fi
 		sleep 20
 	done
@@ -62,11 +77,10 @@ signing=(-allowProvisioningUpdates)
 xcodebuild build -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
 	-destination "platform=macOS,arch=arm64" -derivedDataPath build/xcode.noindex "${signing[@]}"
 app=build/xcode.noindex/Build/Products/Release/Catapult.app
-# Keep this working copy out of Spotlight and "Open With".
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$root/$app" || true
 echo "Built: $app"
 
 if [[ " $* " == *" --install "* ]]; then
 	ditto "$app" /Applications/Catapult.app
 	echo "Installed: /Applications/Catapult.app"
 fi
+finished=1

@@ -35,7 +35,7 @@ flowchart LR
     Inbox --> Folder[("Folder for received files")]
 ```
 
-**Parts.** `Sources/Catapult` is the app: the window, the menu bar icon, the shortcut, Auto-launch and the updater. `Sources/CatapultCore` is everything that can be tested without it: the protocol, pairing, transfers and stored data. The app knows the core; the core knows nothing of the app.
+**Parts.** `Sources/Catapult` is the app: the window, the menu bar icon, the shortcut and the login item. `Sources/CatapultCore` is everything that can be tested without it: the protocol, pairing, transfers, stored data, updates, and when Auto-launch is turned on. The app knows the core; the core knows nothing of the app.
 
 **Processes.** One, with the rights of the user who opened it: no helper, no administrator rights, no App Sandbox. macOS starts it at login if Auto-launch is on. During an update `ditto` unpacks the download, and a short `/bin/sh` script opens the new copy after the old one has ended. If Catapult crashes, nothing restarts it; what was half received is removed at the next start.
 
@@ -47,11 +47,11 @@ flowchart LR
 | --- | --- | --- |
 | This Mac's private key | Login keychain, `co.superdone.catapult` | `MacKey` |
 | Names and public keys of paired Macs, JSON | `~/Library/Application Support/co.superdone.catapult/paired.json`, mode 600 in a folder with mode 700 | `DeviceStore` |
-| Choices: Auto-update, shortcut, folder | `UserDefaults` | `AppModel` |
+| Choices: Auto-update, shortcut, folder | `UserDefaults` | `Choices` |
 | Received files | `~/Catapult` or the chosen folder, at first in a hidden `.catapult-…` folder there | `Inbox` |
 | A downloaded update | The temporary folder, until it is installed | `Updater` |
 
-**Network.** Other Macs on the local network (TCP, found with Bonjour), and over HTTPS `api.github.com` and the download it names. Nothing else.
+**Network.** Other Macs on the local network (TCP, found with Bonjour). Macs that are close can also connect directly over Wi-Fi, without a common network. And over HTTPS `api.github.com` and the download it names. Nothing else.
 
 **Trust.** What comes from outside, and the file that checks it:
 
@@ -61,7 +61,8 @@ flowchart LR
 | Someone who wants to pair | The person at this Mac, then `PINExchange`; `Node` limits the tries |
 | A paired Mac: sizes, paths, links, names, reasons | `Inbox`, `Entry`, `Handshake.shown` |
 | GitHub's answer | `Release` |
-| The downloaded app | `Updater`: signature, team, notarization, identifier and version |
+| The downloaded archive, before its signature can be checked | `Unpack`: size, time, and nothing but the app in it |
+| The downloaded app | `Signature`: team, notarization and identifier; `Updater`: version |
 
 **Decisions that are hard to undo.**
 
