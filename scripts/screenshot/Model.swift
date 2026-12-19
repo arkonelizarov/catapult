@@ -1,6 +1,6 @@
 // A stand-in for AppModel with example Macs, so the real window can be drawn without starting the app.
 import AppKit
-import CatapultCore
+import FreeportCore
 
 struct PairRequest: Equatable { let name: String }
 struct PINShown: Equatable { let transfer = UUID(); let name: String; let pin: String }

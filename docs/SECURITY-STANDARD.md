@@ -1,4 +1,4 @@
-# Security of Catapult, in detail
+# Security of Freeport, in detail
 
 The short version: [SECURITY-STANDARD-SUMMARY.md](SECURITY-STANDARD-SUMMARY.md)
 
@@ -56,11 +56,11 @@ The short version: [SECURITY-STANDARD-SUMMARY.md](SECURITY-STANDARD-SUMMARY.md)
 
 - 5.1. The permanent key, in the Keychain. It belongs to one Mac: moved to another one, it is replaced there.
 - 5.2. The list of paired Macs, in a file only for this user.
-- 5.3. Received files, in the chosen folder. A folder that Catapult makes is closed to other users of this Mac.
+- 5.3. Received files, in the chosen folder. A folder that Freeport makes is closed to other users of this Mac.
 
 ## 6. Network connections beyond the common ones
 
-- 6.1. Other Macs with Catapult, on the local network and directly. There are no servers in between.
+- 6.1. Other Macs with Freeport, on the local network and directly. There are no servers in between.
 
 ## 7. What this does not protect from
 
