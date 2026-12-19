@@ -32,7 +32,9 @@ Catapult is a free, open-source Mac app that sends files and folders between you
 
 To choose other keys, click the keyboard icon. Files arrive in the Catapult folder in your home folder. Right-click the folder icon to choose another one. Catapult needs a Mac with Apple silicon and macOS 14 or later.
 
-To remove Catapult, turn off Auto-launch, quit, and move it to the Trash. Your received files stay, and so do the list of paired Macs in `~/Library/Application Support/co.superdone.catapult` and its key in Keychain Access.
+To unpair a Mac, right-click it. If it is not around, right-click the title of the window and choose it under **Unpair**.
+
+To remove Catapult, turn off Auto-launch, quit, and move it to the Trash. Your received files stay, and so do the list of paired Macs in `~/Library/Application Support/co.superdone.catapult`, your settings in `~/Library/Preferences/co.superdone.catapult.plist` and the key, which is called `co.superdone.catapult` in Keychain Access. Time Machine backs all of these up, like other files.
 
 ## Questions
 
@@ -50,6 +52,12 @@ Yes. Every transfer is encrypted, and both Macs check each other. A new Mac can 
 
 **What does it send?**
 Your files, only to the Mac you choose. Catapult also asks GitHub for new versions, unless you turn auto-update off. It has no ads and no tracking.
+
+**Does anything get lost on the way?**
+Contents, names, dates and permissions arrive as they are. Finder tags and other extra data that macOS keeps next to a file do not. A few very old files, such as fonts from the 1990s, keep everything there and arrive empty: send those as a ZIP.
+
+**I moved to a new Mac. What now?**
+Pair it once with your other Macs, also with the old one. Each Mac has its own key, so the new one gets a new key.
 
 **Why does macOS ask before opening an app I sent?**
 Everything that arrives is marked as coming from another Mac, as with AirDrop, so macOS checks apps before their first start.

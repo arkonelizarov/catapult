@@ -15,15 +15,18 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
 
     static func main() {
         // Before anything is taken over from it.
-        quitFormerCopy()
+        quitOtherCopies()
         NSApplication.shared.delegate = shared
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApplication.shared.run()
     }
 
-    /// A copy with the former identifier counts as another app, so macOS would let both run.
-    private static func quitFormerCopy() {
-        for app in NSRunningApplication.runningApplications(withBundleIdentifier: FormerName.identifier) {
+    /// A copy in another folder, or with the former identifier, counts as another app, so macOS would let both run.
+    private static func quitOtherCopies() {
+        let own = Bundle.main.bundleIdentifier.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0) } ?? []
+        let earlier = Copies.toQuit(own.map(\.processIdentifier))
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: FormerName.identifier)
+            + own.filter({ earlier.contains($0.processIdentifier) }) {
             app.terminate()
             // Five seconds to end by itself, then one more after it was forced to.
             for tenth in 0..<60 where kill(app.processIdentifier, 0) == 0 {
@@ -47,7 +50,7 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
             guard let self else { return }
             if model.pinAsked != nil { model.enter(nil) } else { hide() }
         }
-        NSApp.mainMenu = Self.menu()
+        NSApp.mainMenu = menu()
         model.onNeedsWindow = { [weak self] in self?.show() }
         model.onQuestion = { [weak self] in self?.show(takingKeys: false) }
         model.close = { [weak self] in self?.hide() }
@@ -79,9 +82,10 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         item.button?.setAccessibilityLabel(model.isMoving ? "Catapult: moving files" : model.hasPeers ? "Catapult: ready" : "Catapult: no other Mac")
     }
 
-    /// Never seen, because Catapult has no menu bar of its own, but it makes ⌘Q work in the window.
-    private static func menu() -> NSMenu {
+    /// Never seen, because Catapult has no menu bar of its own, but it makes ⌘W and ⌘Q work in the window.
+    private func menu() -> NSMenu {
         let app = NSMenu(), main = NSMenu()
+        app.addItem(withTitle: "Close", action: #selector(hide), keyEquivalent: "w").target = self
         app.addItem(withTitle: "Quit Catapult", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let item = NSMenuItem()
         item.submenu = app
@@ -99,13 +103,16 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
         panel.open(below: icon, on: screen, takingKeys: takingKeys)
         model.isWindowOpen = true
         if keys == nil {
-            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                MainActor.assumeIsolated { self?.record(event) ?? false } ? nil : event
+            keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.model.touch()
+                    return event.type == .keyDown && self?.record(event) == true
+                } ? nil : event
             }
         }
     }
 
-    private func hide() {
+    @objc private func hide() {
         if let keys { NSEvent.removeMonitor(keys) }
         keys = nil
         guard panel.isVisible else { return }

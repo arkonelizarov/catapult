@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     @Published var message: String?
     /// macOS does not let Catapult use the local network.
     @Published private(set) var isNetworkDenied = false
+    /// Why Catapult cannot work at all.
+    @Published private(set) var problem: String?
     @Published private(set) var updateNote: String?
     /// On from the first start. After that it shows what macOS says, because it can also be turned off in System Settings.
     @Published var autoLaunch = true {
@@ -45,6 +47,10 @@ final class AppModel: ObservableObject {
         }
     }
     private var lastUsed = ContinuousClock.now
+    /// A window for choosing files or a folder is open.
+    private var isChoosing = false
+    /// Files are held over a Mac.
+    var isHolding = false { didSet { touch() } }
     private let loginItem = MainAppLogin()
 
     /// Opens and closes the window from any app; nil when turned off.
@@ -85,13 +91,24 @@ final class AppModel: ObservableObject {
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false },
                       canRestart: { [weak self] in self?.isUnused ?? false })
         listen()
+        ReceivedFolder.closeOnce(UserDefaults.standard)
+        connect()
+    }
+
+    /// Reads the key and the list, then starts receiving and looking for other Macs.
+    private func connect() {
+        let old = node
+        peers = []
         do {
             try former.takeList()
-            let store = try DeviceStore(folder: Self.dataFolder, keychainService: Self.identifier, replacesUnreadableKey: former.isDue)
-            leaveFormerName(store)
+            let store = try DeviceStore(folder: Self.dataFolder, keychainService: Self.identifier, settings: UserDefaults.standard,
+                                        replacesUnreadableKey: former.isDue)
+            if store.wasDamaged { tellOnce("Pair your Macs again: the list of paired Macs was damaged.") }
+            if store.hasNewKey, !store.paired.isEmpty { tellOnce("Pair your Macs again: this Mac has a new key.") }
+            leaveFormerName()
             if let notice = UserDefaults.standard.string(forKey: "notice") {
                 // Auto-launch or the shortcut may have something to say already.
-                message = [message, notice].compactMap { $0 }.joined(separator: " ")
+                if message?.contains(notice) != true { message = [message, notice].compactMap { $0 }.joined(separator: " ") }
             }
             let name = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? "Mac"
             let node = Node(store: store, name: name, folder: { Self.folder }, askPIN: { [weak self] peer, attempt in
@@ -99,16 +116,18 @@ final class AppModel: ObservableObject {
             })
             self.store = store
             self.node = node
-            try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-            Task { await node.start() }
+            Task {
+                // Both at once would be two Macs of the same name on the network.
+                await old?.stop()
+                await node.start()
+            }
             Task { [weak self] in for await event in node.events { self?.handle(event) } }
             Task { [weak self] in for await found in node.discovery { self?.handle(found) } }
-        } catch { message = error.localizedDescription }
+        } catch { problem = "\(error.localizedDescription) Quit Catapult and open it again." }
     }
 
-    private func leaveFormerName(_ store: DeviceStore) {
+    private func leaveFormerName() {
         guard former.isDue else { return }
-        if store.hasNewKey, !store.paired.isEmpty { tellOnce("Pair your Macs again: this Mac has a new key.") }
         tellOnce("If macOS asks, allow the local network again, so that Catapult finds your Macs.")
         former.finish {
             // What has been taken over must be on the disk first.
@@ -142,7 +161,9 @@ final class AppModel: ObservableObject {
 
     var hasPeers: Bool { !peers.isEmpty }
     /// The window may stay open all day, so an update waits only until it has not been used for a while.
-    private var isUnused: Bool { !isBusy && !isRecording && (!isWindowOpen || .now - lastUsed > .seconds(300)) }
+    private var isUnused: Bool { !isBusy && !isRecording && !isChoosing && !isHolding && (!isWindowOpen || .now - lastUsed > .seconds(300)) }
+    /// Something was done in the window.
+    func touch() { lastUsed = .now }
     var isBusy: Bool { transfers.contains(where: \.isActive) }
     var isMoving: Bool { transfers.contains { $0.state == .moving } }
 
@@ -152,6 +173,7 @@ final class AppModel: ObservableObject {
         transfers.removeAll { !$0.isActive }
         waiting = []
         message = nil
+        isHolding = false
         UserDefaults.standard.removeObject(forKey: "notice")
     }
 
@@ -180,10 +202,20 @@ final class AppModel: ObservableObject {
         panel.prompt = "Send"
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK else { return }
+        guard run(panel) else { return }
         send(panel.urls, to: row.id)
         onNeedsWindow()
+    }
+
+    /// False if nothing was chosen. Catapult does not update itself meanwhile.
+    private func run(_ panel: NSOpenPanel) -> Bool {
+        isChoosing = true
+        defer {
+            isChoosing = false
+            touch()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        return panel.runModal() == .OK
     }
 
     func cancel(_ row: Row) {
@@ -195,9 +227,12 @@ final class AppModel: ObservableObject {
 
     func isPaired(_ row: Row) -> Bool { store?.isPaired(row.id) ?? false }
 
-    func unpair(_ row: Row) {
+    /// Also those that are not around.
+    var paired: [Device] { (store?.paired ?? []).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+
+    func unpair(_ id: String) {
         Task {
-            do { try await node?.unpair(row.id) } catch { message = error.localizedDescription }
+            do { try await node?.unpair(id) } catch { message = "Could not unpair. Try again. \(error.localizedDescription)" }
             objectWillChange.send()
         }
     }
@@ -214,7 +249,7 @@ final class AppModel: ObservableObject {
 
     private func listen() {
         if !listener.listen(for: isRecording ? nil : shortcut), let shortcut {
-            message = "Another app uses \(shortcut.text). Click the keyboard to choose other keys."
+            message = "macOS or another app uses \(shortcut.text). Click the keyboard to choose other keys."
         }
     }
 
@@ -247,8 +282,10 @@ final class AppModel: ObservableObject {
     nonisolated static var folder: URL { choices.folder }
 
     func openFolder() {
-        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(Self.folder)
+        do {
+            try ReceivedFolder.make(Self.folder)
+            guard NSWorkspace.shared.open(Self.folder) else { throw CatapultError.noFolder }
+        } catch { message = "\(error.localizedDescription) Right-click the folder to choose another one." }
     }
 
     func changeFolder() {
@@ -257,8 +294,7 @@ final class AppModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
-        NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url { Self.choices.folder = url }
+        if run(panel), let url = panel.url { Self.choices.folder = url }
     }
 
     func reveal(_ urls: [URL]) { NSWorkspace.shared.activateFileViewerSelecting(urls) }
@@ -271,6 +307,9 @@ final class AppModel: ObservableObject {
             peers = new
             isNetworkDenied = false
         case .notAllowed: isNetworkDenied = true
+        case .twin:
+            // With a transfer under way, the new key is made at the next start.
+            if MacKey.replaceAfterMove(UserDefaults.standard), !isBusy { connect() }
         }
     }
 
@@ -287,6 +326,7 @@ final class AppModel: ObservableObject {
         case .wantsToPair:
             pairRequest = PairRequest(transfer: event.transfer, name: event.peerName)
             onQuestion()
+        case .connecting: break   // as it begins
         case .waiting: transfer.state = .waiting
         case .paired: break
         case .leftOut(let links): transfer.leftOut = links

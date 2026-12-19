@@ -2,7 +2,7 @@ import Foundation
 
 public enum CatapultError: LocalizedError, Equatable, Sendable {
     case interrupted, timedOut, cancelled, insecure, incompatible, wrongPIN, pairingPaused, declined, badData, nothingToSend, tooMany
-    case unsafePath(String), unreadable(String), changed(String), noSpace
+    case unsafePath(String), unreadable(String), changed(String), noSpace, noFolder
     /// The other Mac could not take the files and says why.
     case refused(String)
     case file(String)
@@ -24,6 +24,7 @@ public enum CatapultError: LocalizedError, Equatable, Sendable {
         case .unreadable(let name): "Could not read “\(name)”."
         case .changed(let name): "“\(name)” changed while it was being sent."
         case .noSpace: "There is not enough free space."
+        case .noFolder: "The folder for received files is not available."
         case .refused(let reason), .file(let reason): reason
         }
     }

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CatapultCore
 
 /// Keys that open and close the window from any app.
 struct Shortcut: Codable, Equatable {
@@ -43,12 +44,16 @@ struct Shortcut: Codable, Equatable {
     private var registered: EventHotKeyRef?
     private var handler: EventHandlerRef?
 
-    /// False if another app has these keys.
+    /// False if macOS or another app has these keys. An app that did not ask for them alone stays unnoticed: macOS does
+    /// not tell about it.
     @discardableResult
     func listen(for shortcut: Shortcut?) -> Bool {
         if let registered { UnregisterEventHotKey(registered) }
         registered = nil
         guard let shortcut else { return true }
+        var used: Unmanaged<CFArray>?
+        if CopySymbolicHotKeys(&used) == noErr, let list = used?.takeRetainedValue() as? [[String: Any]],
+           SystemKeys.use(code: shortcut.code, modifiers: shortcut.carbon, in: list) { return false }
         if handler == nil {
             var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
             InstallEventHandler(GetApplicationEventTarget(), { _, _, me in
@@ -57,6 +62,6 @@ struct Shortcut: Codable, Equatable {
             }, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
         return RegisterEventHotKey(shortcut.code, shortcut.carbon, EventHotKeyID(signature: 0x4354_504C, id: 1),
-                                   GetApplicationEventTarget(), 0, &registered) == noErr
+                                   GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &registered) == noErr
     }
 }

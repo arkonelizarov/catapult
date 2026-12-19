@@ -1,3 +1,5 @@
+import Foundation
+
 /// Opening Catapult at login, as macOS sees it.
 public protocol LoginItem {
     var state: LoginItemState { get }
@@ -34,7 +36,9 @@ public enum AutoLaunch {
     public static func set(_ on: Bool, _ item: some LoginItem) -> String? {
         guard on != (item.state == .on) else { return nil }
         // What macOS does counts, not what it reports.
-        do { if on { try item.turnOn() } else { try item.turnOff() } } catch {}
+        do { if on { try item.turnOn() } else { try item.turnOff() } } catch {
+            NSLog("Catapult could not change Auto-launch: %@", error.localizedDescription)
+        }
         switch item.state {
         case .on where on, .off where !on, .needsApproval where !on: return nil
         case .needsApproval: return "Allow Catapult in System Settings → General → Login Items."

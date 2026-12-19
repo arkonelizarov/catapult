@@ -34,7 +34,7 @@ final class Mac: @unchecked Sendable {
     private let answers = Answers()
     var asked: Int { answers.asked }
 
-    init(_ name: String, freeSpace: Int64? = nil) throws {
+    init(_ name: String, freeSpace: Int64? = nil, limits: Node.Limits = .init(), askPIN: (@Sendable () async -> String?)? = nil) throws {
         root = FileManager.default.temporaryDirectory.appending(path: "catapult-test-" + UUID().uuidString)
         inboxFolder = root.appending(path: "inbox")
         try FileManager.default.createDirectory(at: inboxFolder, withIntermediateDirectories: true)
@@ -44,7 +44,7 @@ final class Mac: @unchecked Sendable {
             var inbox = Inbox(folder: folder)
             if let freeSpace { inbox.freeSpace = { _ in freeSpace } }
             return inbox
-        }, askPIN: { [answers] _, _ in await answers.next() })
+        }, limits: limits, askPIN: { [answers] _, _ in if let askPIN { await askPIN() } else { await answers.next() } })
         events = node.events.makeAsyncIterator()
     }
 
@@ -64,15 +64,23 @@ final class Mac: @unchecked Sendable {
     var inboxNames: [String] { (try? FileManager.default.contentsOfDirectory(atPath: inboxFolder.path).sorted()) ?? [] }
     func received(_ path: String) throws -> Data { try Data(contentsOf: inboxFolder.appending(path: path)) }
 
+    /// The next news. If there is none in time, the test fails there and says what it was waiting for.
+    func next(_ step: String) async -> TransferEvent? {
+        do { return try await waiting(for: step) { await self.events.next() } } catch {
+            Issue.record(error)
+            return nil
+        }
+    }
+
     /// Waits until another Mac wants to pair.
     func request() async -> UUID? {
-        while let event = await events.next() { if case .wantsToPair = event.step { return event.transfer } }
+        while let event = await next("a request to pair") { if case .wantsToPair = event.step { return event.transfer } }
         return nil
     }
 
     /// Lets the other Mac pair and waits for the next PIN.
     func pin() async -> String? {
-        while let event = await events.next() {
+        while let event = await next("a PIN") {
             if case .wantsToPair = event.step { await node.answer(event.transfer, allow: true) }
             if case .showPIN(let pin) = event.step { return pin }
             if case .failed = event.step { return nil }
@@ -82,16 +90,16 @@ final class Mac: @unchecked Sendable {
 
     /// Waits until the current transfer is over.
     func end() async -> Result<[URL], CatapultError> {
-        while let event = await events.next() {
+        while let event = await next("the end of a transfer") {
             if case .finished(let urls) = event.step { return .success(urls) }
             if case .failed(let error) = event.step { return .failure(error) }
         }
-        return .failure(.interrupted)
+        return .failure(.file("No end came."))
     }
 
     /// Waits until some bytes have moved.
     func moving() async -> UUID? {
-        while let event = await events.next() {
+        while let event = await next("the first bytes") {
             if case .progress = event.step { return event.transfer }
             if case .failed = event.step { return nil }
         }
@@ -110,11 +118,36 @@ private func random(_ count: Int) -> Data {
     return data
 }
 
+func connect(_ port: UInt16) async throws -> Wire {
+    let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
+    try await waiting(for: "a connection") { try await wire.open() }
+    return wire
+}
+
+/// Listens on this Mac only and gives each connection to `body`.
+func listen(_ body: @escaping @Sendable (Wire) async throws -> Void) async throws -> NWListener {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    listener.newConnectionHandler = { connection in
+        _ = Task {
+            let wire = Wire(connection)
+            defer { wire.close() }
+            try await wire.open()
+            try await body(wire)
+        }
+    }
+    let (states, output) = AsyncStream<NWListener.State>.makeStream()
+    listener.stateUpdateHandler = { output.yield($0) }
+    listener.start(queue: Wire.queue)
+    try await waiting(for: "a listener") { for await state in states { if case .ready = state { return } } }
+    return listener
+}
+
 /// Connects as `mac` and leaves the rest to the test.
 func greet(_ mac: Mac, port: UInt16) async throws -> (wire: Wire, channel: SecureChannel) {
-    let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
-    try await wire.open()
-    return (wire, try await Handshake(store: mac.store, name: "A").greet(wire, isSender: true).channel)
+    let wire = try await connect(port)
+    return (wire, try await waiting(for: "the greeting") { try await Handshake(store: mac.store, name: "A").greet(wire, isSender: true) }.channel)
 }
 
 /// A large file made of random data, with its hash.
@@ -140,43 +173,25 @@ private func hash(_ url: URL) throws -> SHA256.Digest {
 
 /// Sits between two Macs and passes their messages on.
 final class Relay: Sendable {
-    enum Damage: CaseIterable { case none, changed, repeated, swapped, cutShort }
+    enum Damage: CaseIterable { case none, changed, repeated, swapped, cutShort, stalled }
 
-    private let listener: NWListener, target: UInt16, damage: Damage
+    private let listener: NWListener
 
-    init(to target: UInt16, damage: Damage) throws {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        listener = try NWListener(using: parameters)
-        self.target = target
-        self.damage = damage
-    }
-
-    func start() async throws -> UInt16 {
-        listener.newConnectionHandler = { [target, damage] connection in
-            _ = Task {
-                let near = Wire(connection), far = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: target)!, using: .tcp))
-                defer { near.close(); far.close() }
-                try await near.open()
-                try await far.open()
-                try await withThrowingTaskGroup(of: Void.self) { group in
-                    group.addTask { try await Self.pass(from: near, to: far, damage) }
-                    group.addTask { try await Self.pass(from: far, to: near, .none) }
-                    try await group.next()
-                    if damage == .cutShort { group.cancelAll() } else { try await group.next() }
-                }
+    init(to target: UInt16, damage: Damage) async throws {
+        listener = try await listen { near in
+            let far = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: target)!, using: .tcp))
+            defer { far.close() }
+            try await far.open()
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await Self.pass(from: near, to: far, damage) }
+                group.addTask { try await Self.pass(from: far, to: near, .none) }
+                try await group.next()
+                if damage == .cutShort { group.cancelAll() } else { try await group.next() }
             }
         }
-        let (states, output) = AsyncStream<NWListener.State>.makeStream()
-        listener.stateUpdateHandler = { output.yield($0) }
-        listener.start(queue: Wire.queue)
-        for await state in states {
-            if case .ready = state { return listener.port!.rawValue }
-            if case .failed(let error) = state { throw error }
-        }
-        throw CatapultError.interrupted
     }
 
+    var port: UInt16 { listener.port!.rawValue }
     func stop() { listener.cancel() }
 
     private static func pass(from: Wire, to: Wire, _ damage: Damage) async throws {
@@ -195,6 +210,8 @@ final class Relay: Sendable {
                 case .repeated: try await to.write(data)
                 case .swapped: try await to.write(try await message())
                 case .cutShort: return
+                // Both connections stay, as if a program hung.
+                case .stalled: try await Task.sleep(for: .seconds(60))
                 }
             }
             try await to.write(data)
@@ -300,13 +317,13 @@ final class Relay: Sendable {
     }
 
     /// Someone in between who passes everything on, but changes, repeats, swaps or withholds one message.
-    @Test(arguments: Relay.Damage.allCases) func noticesATamperedConnection(damage: Relay.Damage) async throws {
+    @Test(arguments: Relay.Damage.allCases.filter { $0 != .stalled }) func noticesATamperedConnection(damage: Relay.Damage) async throws {
         let a = try Mac("A"), b = try Mac("B")
         try introduce(a, b)
-        let relay = try Relay(to: try await b.node.startLocal(), damage: damage)
+        let relay = try await Relay(to: try await b.node.startLocal(), damage: damage)
         defer { relay.stop() }
         let data = random(3 << 20)
-        await a.node.send([try a.file("x.bin", data)], to: b.peer(port: try await relay.start()))
+        await a.node.send([try a.file("x.bin", data)], to: b.peer(port: relay.port))
         let end = await b.end()
         if damage == .none {
             _ = try end.get()
@@ -364,17 +381,17 @@ final class Relay: Sendable {
             let (wire, channel) = try await greet(try Mac("A"), port: port)   // a new identity each time does not help
             if moment == "unanswered" { _ = try #require(await b.request()) } else {
                 _ = try #require(await b.pin())
-                #expect(try await channel.receive(.reply, as: Reply.self).problem == nil)
+                #expect(try await channel.reply().problem == nil)
                 if moment == "one guess" {
                     try await channel.send(.pin, try PINExchange(pin: "0000", session: Data()).share)
-                    #expect(try await channel.receive(.pin).count == 64)
+                    #expect(try await channel.next(.pin).count == 64)
                 }
             }
             wire.close()
             #expect(await b.end() == .failure(.interrupted))
         }
         let (wire, channel) = try await greet(try Mac("A"), port: port)
-        #expect(try await channel.receive(.reply, as: Reply.self).problem == CatapultError.pairingPaused.localizedDescription)
+        #expect(try await channel.reply().problem == CatapultError.pairingPaused.localizedDescription)
         wire.close()
     }
 
@@ -400,13 +417,12 @@ final class Relay: Sendable {
         try introduce(a, b)
         let port = try await b.node.startLocal()
         var wires: [Wire] = []
-        for _ in 0..<40 {
-            let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
-            try await wire.open()
-            wires.append(wire)
+        for _ in 0..<40 { wires.append(try await connect(port)) }
+        // Which ones get through is up to chance, but not how many.
+        let refused = await withTaskGroup(of: Bool.self) { group in
+            for wire in wires { group.addTask { (try? await withTimeout(.seconds(3)) { try await wire.read(5 + 32) }) == nil } }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
-        var refused = 0
-        for wire in wires.dropFirst(16) { do { _ = try await withTimeout(.seconds(3)) { try await wire.read(5 + 32) } } catch { refused += 1 } }
         #expect(refused == 24)
         wires.forEach { $0.close() }
         try await Task.sleep(for: .milliseconds(300))
@@ -439,7 +455,7 @@ final class Relay: Sendable {
         }
         await a.node.send([URL(filePath: trip)], to: b.peer(port: port))
         var leftOut = 0
-        while let event = await a.events.next() {
+        while let event = await a.next("the end of sending") {
             if case .leftOut(let links) = event.step { leftOut = links }
             if case .finished = event.step { break }
             if case .failed(let error) = event.step { throw error }
@@ -456,10 +472,10 @@ final class Relay: Sendable {
         let port = try await b.node.startLocal()
         let (wire, channel) = try await greet(a, port: port)
         try await channel.send(.begin, json: Begin(title: "x", files: 0, bytes: 0))
-        _ = try await channel.receive(.reply)
+        _ = try await channel.reply()
         try await channel.send(.entry, json: Entry(path: "Trip", kind: .folder))
         try await channel.send(.entry, json: Entry(path: "Trip/link", kind: .link, target: target))
-        #expect(try await channel.receive(.reply, as: Reply.self).problem != nil)
+        #expect(try await channel.reply().problem != nil)
         wire.close()
         #expect(await b.end() == .failure(.badData))
         #expect(b.inboxNames.isEmpty)
@@ -500,10 +516,10 @@ final class Relay: Sendable {
         try introduce(a, b)
         let (wire, channel) = try await greet(a, port: try await b.node.startLocal())
         try await channel.send(.begin, json: Begin(title: "x", files: 1, bytes: .max))
-        #expect(try await channel.receive(.reply, as: Reply.self).problem == CatapultError.noSpace.localizedDescription)
+        #expect(try await channel.reply().problem == CatapultError.noSpace.localizedDescription)
         wire.close()
         var isAnnounced = false
-        while let event = await b.events.next() {
+        while let event = await b.next("the refusal") {
             if case .started = event.step { isAnnounced = true }
             if case .failed(let error) = event.step { #expect(error == .noSpace); break }
         }
@@ -538,13 +554,11 @@ final class Relay: Sendable {
         let a = try Mac("A"), b = try Mac("B")
         try introduce(a, b)
         let port = try await b.node.startLocal()
-        let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
-        try await wire.open()
-        let channel = try await Handshake(store: a.store, name: "A").greet(wire, isSender: true).channel
+        let (wire, channel) = try await greet(a, port: port)
         try await channel.send(.begin, json: Begin(title: "x", files: 0, bytes: 0))
-        _ = try await channel.receive(.reply)
+        _ = try await channel.reply()
         try await channel.send(.entry, json: Entry(path: path, kind: .folder))
-        #expect(try await channel.receive(.reply, as: Reply.self).problem != nil)
+        #expect(try await channel.reply().problem != nil)
         wire.close()
         #expect(await b.end() == .failure(.unsafePath(path)))
         #expect(b.inboxNames.isEmpty && !FileManager.default.fileExists(atPath: b.root.appending(path: "evil").path))
@@ -555,14 +569,12 @@ final class Relay: Sendable {
         let a = try Mac("A"), b = try Mac("B")
         try introduce(a, b)
         let port = try await b.node.startLocal()
-        let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
-        try await wire.open()
-        let channel = try await Handshake(store: a.store, name: "A").greet(wire, isSender: true).channel
+        let (wire, channel) = try await greet(a, port: port)
         try await channel.send(.begin, json: Begin(title: "x", files: 1, bytes: 1))
-        _ = try await channel.receive(.reply)
+        _ = try await channel.reply()
         try await channel.send(.entry, json: Entry(path: "out", kind: .link, target: b.root.path))
         try await channel.send(.entry, json: Entry(path: "out/evil", kind: .file, size: 1))
-        _ = try? await channel.receive(.reply)
+        _ = try? await channel.reply()
         wire.close()
         _ = await b.end()
         #expect(b.inboxNames.isEmpty && !FileManager.default.fileExists(atPath: b.root.appending(path: "evil").path))
@@ -576,7 +588,7 @@ final class Relay: Sendable {
         let before = try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted()
         let (wire, channel) = try await greet(a, port: port)
         try await channel.send(.begin, json: Begin(title: "T", files: 0, bytes: 0))
-        _ = try await channel.receive(.reply)
+        _ = try await channel.reply()
         for folder in ["T", "T/d", "T/d/e"] { try await channel.send(.entry, json: Entry(path: folder, kind: .folder)) }
         try await channel.send(.entry, json: Entry(path: "T/d/e/up", kind: .link, target: "../.."))
         if kind == .link {
@@ -586,7 +598,7 @@ final class Relay: Sendable {
             try? await channel.send(.entry, json: Entry(path: "T/d/e/up/x", kind: kind))
         }
         try? await channel.send(.end)
-        _ = try? await channel.receive(.reply)
+        _ = try? await channel.reply()
         wire.close()
         #expect(await b.end() == .failure(.badData))
         #expect(b.inboxNames.isEmpty)
@@ -619,28 +631,151 @@ final class Relay: Sendable {
     /// A Mac with another version of the protocol gets nothing, not even a name.
     @Test func noticesAnotherProtocolVersion() async throws {
         let a = try Mac("A"), b = try Mac("B")
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        let listener = try NWListener(using: parameters)
-        defer { listener.cancel() }
         let (answers, output) = AsyncStream<Data?>.makeStream()
-        listener.newConnectionHandler = { connection in
-            _ = Task {
-                let wire = Wire(connection)
-                defer { wire.close(); output.finish() }
-                try await wire.open()
-                _ = try await wire.read(5 + 32)
-                try await wire.write(Data("CTPT".utf8) + [2] + Data(repeating: 9, count: 32))
-                output.yield(try? await wire.read(1))
-            }
+        let listener = try await listen { wire in
+            defer { output.finish() }
+            _ = try await wire.read(5 + 32)
+            try await wire.write(Data("CTPT".utf8) + [2] + Data(repeating: 9, count: 32))
+            output.yield(try? await wire.read(1))
         }
-        let (states, state) = AsyncStream<NWListener.State>.makeStream()
-        listener.stateUpdateHandler = { state.yield($0) }
-        listener.start(queue: Wire.queue)
-        for await state in states { if case .ready = state { break } }
+        defer { listener.cancel() }
         await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: try #require(listener.port).rawValue))
         #expect(await a.end() == .failure(.incompatible))
-        for await more in answers { #expect(more == nil, "Something was sent to it.") }
+        let more = try await waiting(for: "the end of the connection") { await answers.reduce(into: [Data?]()) { $0.append($1) } }
+        #expect(more == [nil], "Something was sent to it.")
+    }
+
+    /// Before the other Mac has said anything.
+    @Test func saysAtOnceThatItConnects() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        let id = await a.node.send([try a.file("x", Data("x".utf8))], to: b.peer(port: 1))
+        let first = await a.next("the first news")
+        guard case .connecting = first?.step else { Issue.record("\(String(describing: first))"); return }
+        // And it can be cancelled.
+        await a.node.cancel(id)
+        #expect(await a.end() == .failure(.cancelled))
+    }
+
+    /// The person has not typed anything yet and never will.
+    @Test(arguments: [true, false]) func aPINQuestionEnds(otherLeaves: Bool) async throws {
+        let patience = Node.Limits(question: .seconds(otherLeaves ? 180 : 2))
+        let a = try Mac("A", limits: patience, askPIN: {
+            let (never, hold) = AsyncStream<Never>.makeStream()
+            // Takes no notice of being cancelled, like a window.
+            await Task.detached { for await _ in never {} }.value
+            _ = hold
+            return nil
+        }), b = try Mac("B")
+        let port = try await b.node.startLocal()
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        let request = try #require(await b.request())
+        await b.node.answer(request, allow: true)
+        _ = try #require(await b.pin())
+        // The question is open a moment later.
+        try await Task.sleep(for: .milliseconds(300))
+        if otherLeaves { await b.node.cancel(request) }
+        #expect(await a.end() == .failure(otherLeaves ? .interrupted : .timedOut))
+        #expect(await b.end() == .failure(otherLeaves ? .cancelled : .interrupted))
+        #expect(a.store.paired.isEmpty && b.store.paired.isEmpty && b.inboxNames.isEmpty)
+    }
+
+    /// The other program hangs and keeps its connection.
+    @Test(arguments: [true, false]) func givesUpWhenNothingMoves(bySender: Bool) async throws {
+        let short = Node.Limits(silence: .seconds(1))
+        let a = try Mac("A", limits: bySender ? short : .init()), b = try Mac("B", limits: bySender ? .init() : short)
+        try introduce(a, b)
+        let relay = try await Relay(to: try await b.node.startLocal(), damage: .stalled)
+        defer { relay.stop() }
+        let data = random(30 << 20)
+        await a.node.send([try a.file("x.bin", data)], to: b.peer(port: relay.port))
+        #expect(await (bySender ? a : b).end() == .failure(.timedOut))
+        if !bySender { #expect(b.inboxNames.isEmpty) }
+    }
+
+    /// As with a disk that is connected later: nothing has to be started again.
+    @Test func worksOnceTheFolderIsThere() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal(), files = FileManager.default
+        try files.removeItem(at: b.inboxFolder)
+        chmod(b.root.path, 0o500)
+        defer { chmod(b.root.path, 0o700) }
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        #expect(await a.end() == .failure(.refused(CatapultError.noFolder.localizedDescription)))
+        #expect(await b.end() == .failure(.noFolder))
+        chmod(b.root.path, 0o700)
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        _ = try await b.end().get()
+        #expect(b.inboxNames == ["x.txt"])
+        #expect(try files.attributesOfItem(atPath: b.inboxFolder.path)[.posixPermissions] as? Int == 0o700)
+    }
+
+    /// Whoever else uses this Mac cannot look into what is arriving, wherever the folder is.
+    @Test func hidesWhatIsArriving() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let (wire, channel) = try await greet(a, port: try await b.node.startLocal())
+        try await channel.send(.begin, json: Begin(title: "x", files: 0, bytes: 0))
+        _ = try await channel.reply()
+        let name = try #require(b.inboxNames.first)
+        #expect(name.hasPrefix(Inbox.prefix))
+        #expect(try FileManager.default.attributesOfItem(atPath: b.inboxFolder.path + "/" + name)[.posixPermissions] as? Int == 0o700)
+        wire.close()
+        #expect(await b.end() == .failure(.interrupted))
+    }
+
+    /// They would wait in memory until everything has arrived.
+    @Test(arguments: [(1024, 1024, true), (1025, 1, false), (9, 1025, false)]) func limitsPathsAndLinks(path: Int, target: Int, isFine: Bool) async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let (wire, channel) = try await greet(a, port: try await b.node.startLocal())
+        try await channel.send(.begin, json: Begin(title: "x", files: 0, bytes: 0))
+        _ = try await channel.reply()
+        try await channel.send(.entry, json: Entry(path: "T", kind: .folder))
+        try await channel.send(.entry, json: Entry(path: "T/" + String(repeating: "n", count: path - 2), kind: .link, target: String(repeating: "t", count: target)))
+        if isFine {
+            // Not refused at once. Such a name is still too long for the disk.
+            await #expect(throws: CatapultError.timedOut) { try await withTimeout(.milliseconds(500)) { try await channel.receive() } }
+        } else { #expect(try await channel.reply().problem != nil) }
+        wire.close()
+        let end = await b.end()
+        #expect(end == .failure(isFine ? .interrupted : path > 1024 ? .unsafePath("T/" + String(repeating: "n", count: 78)) : .badData))
+        #expect(b.inboxNames.isEmpty)
+    }
+
+    @Test func showsOnlyPlainPaths() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let (wire, channel) = try await greet(a, port: try await b.node.startLocal())
+        try await channel.send(.begin, json: Begin(title: "x", files: 0, bytes: 0))
+        _ = try await channel.reply()
+        try await channel.send(.entry, json: Entry(path: "../e\u{202E}v\nil", kind: .folder))
+        #expect(try await channel.reply().problem == CatapultError.unsafePath("../evil").localizedDescription)
+        wire.close()
+        #expect(await b.end() == .failure(.unsafePath("../evil")))
+    }
+
+    @Test func anUnpairedMacStaysOutWhenTheDiskRefuses() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal(), folder = b.root.appending(path: "store").path
+        let (url, _) = try bigFile(a, megabytes: 1024)
+        await a.node.send([url], to: b.peer(port: port))
+        _ = try #require(await b.moving())
+        chmod(folder, 0o500)
+        defer { chmod(folder, 0o700) }
+        await #expect(throws: (any Error).self) { try await b.node.unpair(a.store.id) }
+        #expect(await b.end() == .failure(.cancelled))
+        _ = await a.end()
+        // It asks, like a stranger.
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        await b.node.answer(try #require(await b.request()), allow: false)
+        _ = await a.end()
+        // And unpairing can be tried again.
+        #expect(b.store.isPaired(a.store.id))
+        chmod(folder, 0o700)
+        try await b.node.unpair(a.store.id)
+        #expect(b.store.paired.isEmpty)
     }
 
     @Test func givesUpWhenNobodyAnswers() async throws {
@@ -731,7 +866,13 @@ final class Relay: Sendable {
         try store.pair(first)
         chmod(folder.path, 0o500)
         defer { chmod(folder.path, 0o700) }
-        #expect(throws: (any Error).self) { try store.pair(Device(name: "B", key: Data(repeating: 1, count: 32))) }
+        let second = Device(name: "B", key: Data(repeating: 1, count: 32))
+        #expect(throws: (any Error).self) { try store.pair(second) }
+        #expect(store.paired == [first] && !store.isPaired(key: second.key), "Not trusted until a restart either.")
+        // Forgotten for now, and still there to try again.
+        #expect(throws: (any Error).self) { try store.forget(first.id) }
+        #expect(store.paired == [first] && !store.isPaired(key: first.key))
+        #expect(throws: CatapultError.insecure) { try store.rename(first) }
         #expect(try DeviceStore(folder: folder, key: store.key).paired == [first])
     }
 
@@ -741,9 +882,10 @@ final class Relay: Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("[{".utf8).write(to: folder.appending(path: "paired.json"))
         let store = try DeviceStore(folder: folder, key: .init())
-        #expect(store.paired.isEmpty)
+        #expect(store.paired.isEmpty && store.wasDamaged)
         #expect(try Data(contentsOf: folder.appending(path: "paired.json.damaged")) == Data("[{".utf8))
         try store.pair(Device(name: "A", key: Data(count: 32)))
-        #expect(try DeviceStore(folder: folder, key: store.key).paired.count == 1)
+        let next = try DeviceStore(folder: folder, key: store.key)
+        #expect(next.paired.count == 1 && !next.wasDamaged)
     }
 }

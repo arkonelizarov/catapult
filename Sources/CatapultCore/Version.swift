@@ -1,26 +1,18 @@
 import Foundation
 
-/// A release number such as "0.4.0" or a tag such as "v0.4.0".
+/// A release number: always three numbers, such as "1.0.0".
 struct Version: Comparable, CustomStringConvertible, Sendable {
     let parts: [Int]
 
     init?(_ text: String) {
-        let trimmed = text.hasPrefix("v") ? String(text.dropFirst()) : text
-        let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
-        guard !parts.isEmpty, parts.count <= 4, parts.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        guard parts.count == 3, parts.allSatisfy({ ($0 ?? -1) >= 0 }) else { return nil }
         self.parts = parts.compactMap { $0 }
     }
 
     var description: String { parts.map(String.init).joined(separator: ".") }
 
     static func < (a: Version, b: Version) -> Bool {
-        for index in 0..<max(a.parts.count, b.parts.count) {
-            let x = index < a.parts.count ? a.parts[index] : 0
-            let y = index < b.parts.count ? b.parts[index] : 0
-            if x != y { return x < y }
-        }
-        return false
+        a.parts.lexicographicallyPrecedes(b.parts)
     }
-
-    static func == (a: Version, b: Version) -> Bool { !(a < b) && !(b < a) }
 }

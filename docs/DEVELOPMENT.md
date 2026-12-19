@@ -39,7 +39,7 @@ flowchart LR
 
 **Processes.** One, with the rights of the user who opened it: no helper, no administrator rights, no App Sandbox. macOS starts it at login if Auto-launch is on. During an update `ditto` unpacks the download, and a short `/bin/sh` script opens the new copy after the old one has ended. If Catapult crashes, nothing restarts it; what was half received is removed at the next start.
 
-**From start to end.** Quit a copy with the former identifier → take over its data → read the key and the paired Macs → listen and look for other Macs → a minute later, look for an update. Quitting ends all transfers.
+**From start to end.** Quit any copy that was opened earlier → take over its data → read the key and the paired Macs → listen and look for other Macs → a minute later, look for an update. Quitting ends all transfers.
 
 **Data.** Each has one owner. Only `FormerName` also writes the list and the choices, once, before their owners read them.
 
@@ -47,9 +47,13 @@ flowchart LR
 | --- | --- | --- |
 | This Mac's private key | Login keychain, `co.superdone.catapult` | `MacKey` |
 | Names and public keys of paired Macs, JSON | `~/Library/Application Support/co.superdone.catapult/paired.json`, mode 600 in a folder with mode 700 | `DeviceStore` |
+| A list that could not be read, set aside | `paired.json.damaged` next to it, replaced by the next one | `DeviceStore` |
 | Choices: Auto-update, shortcut, folder | `UserDefaults` | `Choices` |
+| What has been done once: `started`, `tookOver`, `closedFolder`. What the window still has to say: `notice`. Which Mac the key was made for: `mac`, `mayHaveTwin` | `UserDefaults` | `AutoLaunch`, `FormerName`, `ReceivedFolder`, `AppModel`, `MacKey` |
 | Received files | `~/Catapult` or the chosen folder, at first in a hidden `.catapult-…` folder there | `Inbox` |
 | A downloaded update | The temporary folder, until it is installed | `Updater` |
+
+The key, the list and the choices stay until the user removes them, also when Catapult is removed. A Mac leaves the list when it is unpaired.
 
 **Network.** Other Macs on the local network (TCP, found with Bonjour). Macs that are close can also connect directly over Wi-Fi, without a common network. And over HTTPS `github.com`, and the server it sends the download from. Nothing else. `api.github.com` is not used: it answers only 60 questions an hour for everyone behind the same address.
 
@@ -72,12 +76,19 @@ flowchart LR
 - *No App Sandbox.* Catapult replaces itself when it updates, which a sandboxed app may not do.
 - *No libraries:* only what comes with macOS.
 
+**Not covered by tests.** `AppModel`, the window, the menu bar icon and the shortcut need a running app; what they decide is in the core where possible. `MacKey` is tested up to the Keychain, because a test must not touch the user's. Finding Macs needs a real network, so the tests connect directly on localhost.
+
+**The updater** does the same as in the other Superdone apps and shares `Unpack` with them. `Updater` and `Release` are put together differently: here the updater gets its network, temporary folder and ways to open and quit from outside, so that tests can run all of it.
+
 ## How it works
 
-- **Finding.** Macs announce themselves over Bonjour as `_catapult._tcp`.
+- **Finding.** Macs announce themselves over Bonjour as `_catapult._tcp`, with the fingerprint of their key.
 - **Encryption.** Each connection has new X25519 keys and AES-256-GCM with numbered messages. Each Mac signs the connection with its permanent Ed25519 key, which is kept in the Keychain.
+- **One key, one Mac.** Migration Assistant copies the key to a new Mac, and two Macs with one key could not see each other. So a key that was made for other hardware is replaced at the start. Versions before 1.0.0 did not write down the hardware; if two such Macs find each other, one of them takes a new key. That happens only once, because anyone on the network could claim to have the same key.
 - **Pairing.** Unless both Macs know each other's key, the receiving Mac first asks its user, and then shows a four-digit PIN made for that connection. CPace proves that both sides have the same PIN without giving it away: an impostor gets one guess per try, three tries per PIN. Every attempt that does not end in pairing counts, however it ends. After three in a row pairing pauses for a minute, then for twice as long each time, up to an hour.
 - **Receiving.** Files are written to a hidden folder next to their destination and moved into place when everything has arrived. Links are made last, so nothing can be written through them, and only if they stay inside the folder that was sent. Everything gets the quarantine mark, so Gatekeeper checks apps.
+- **Waiting.** A question about pairing ends after three minutes, or when the other Mac leaves. A transfer in which nothing has moved for ten minutes is given up.
+- **The shortcut.** Catapult asks macOS for the keys for itself alone, and looks through the shortcuts of macOS. An app that took the same keys without asking for them alone is not noticed: macOS does not tell.
 - **The portal.** `PortalMotion` in `CatapultCore` knows where everything is at each moment, `PortalView` draws it, and a small Metal shader in `Portal` draws the light. The shader is part of the source and is compiled on the Mac when the window first opens, so building needs no Metal toolchain. Nothing is drawn while nothing moves, in a closed window, or with Reduce Motion, which shows each state as a still picture.
 - **Updating.** Catapult asks GitHub for the latest release a minute after it starts and then every hour. A download replaces the app only if it is signed with the same team's Developer ID, notarized and newer. This is checked when it arrives and again right before the swap, which waits until no files are moving and the window is closed or has not been used for five minutes. The new copy opens without a window, and is opened again if macOS did not start it the first time.
 - **The former name.** Until 0.3.0 the bundle identifier was `com.arkonelizarov.catapult`. At the first start `FormerName` takes over the settings and the list of paired Macs, and removes the old ones once the new can be read. Versions 0.2.3 to 0.3.0 leave the key of the Mac where this version may read it, and remove their own login item. After an older version the key is new, so the Macs must be paired again, and Auto-launch stays off until it is turned on.

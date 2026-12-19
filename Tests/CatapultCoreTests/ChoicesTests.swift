@@ -72,6 +72,21 @@ private final class FakeLogin: LoginItem {
         #expect(choices.shortcut(standard: Keys(code: 1)) == nil, "Turned off")
     }
 
+    @Test func closesTheStandardFolderOnce() throws {
+        let files = FileManager.default, settings = Memory()
+        let folder = files.temporaryDirectory.appending(path: "catapult-folder-" + UUID().uuidString)
+        defer { try? files.removeItem(at: folder) }
+        func mode() throws -> Int? { try files.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int }
+        try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        ReceivedFolder.closeOnce(settings, folder: folder)
+        #expect(try mode() == 0o700)
+        // Opened again on purpose.
+        chmod(folder.path, 0o755)
+        ReceivedFolder.closeOnce(settings, folder: folder)
+        try ReceivedFolder.make(folder)
+        #expect(try mode() == 0o755)
+    }
+
     /// One damaged setting costs only itself.
     @Test func readsAroundDamage() {
         let settings = Memory()

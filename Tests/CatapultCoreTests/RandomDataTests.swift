@@ -78,7 +78,7 @@ struct Dice: RandomNumberGenerator {
             let location = String(decoding: dice.chance(10) ? dice.bytes(.random(in: 0...200, using: &dice)) : dice.damage(good), as: UTF8.self)
             guard let release = try? Release(location: location, repository: "a/b") else { continue }
             #expect(location == start + release.version.description, "seed \(dice.seed)")
-            #expect((1...4).contains(release.version.parts.count) && release.version.parts.allSatisfy { $0 >= 0 }, "seed \(dice.seed)")
+            #expect(release.version.parts.count == 3 && release.version.parts.allSatisfy { $0 >= 0 }, "seed \(dice.seed)")
             #expect(release.zip.absoluteString == "https://github.com/a/b/releases/download/v\(release.version)/Catapult.zip", "seed \(dice.seed)")
         }
     }
@@ -117,8 +117,7 @@ struct Dice: RandomNumberGenerator {
         try introduce(a, b)
         let port = try await b.node.startLocal()
         for _ in 0..<60 {
-            let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
-            try await wire.open()
+            let wire = try await connect(port)
             let hello = Data("CTPT".utf8) + [1]
             var data = dice.chance(4) ? Data() : hello
             data += dice.bytes(.random(in: 32...200, using: &dice))
@@ -174,7 +173,7 @@ struct Dice: RandomNumberGenerator {
 
     /// Whether the other Mac has no objection. It must say so, or hang up, in time.
     private func answer(_ channel: SecureChannel) async throws -> Bool {
-        do { return try await withTimeout(.seconds(10)) { try await channel.receive(.reply, as: Reply.self) }.problem == nil } catch CatapultError.interrupted { return false }
+        do { return try await channel.reply().problem == nil } catch CatapultError.interrupted { return false }
     }
 
     private func delivery(_ dice: inout Dice, isWild: Bool) -> [(kind: SecureChannel.Kind, data: Data)] {

@@ -28,6 +28,12 @@ struct PanelView: View {
         .padding(14)
         .frame(width: 360)
         .background(Color(nsColor: .windowBackgroundColor))
+        // A paired Mac that is not around has no tile.
+        .contextMenu {
+            if !model.paired.isEmpty {
+                Menu("Unpair") { ForEach(model.paired, id: \.id) { mac in Button(mac.name) { model.unpair(mac.id) } } }
+            }
+        }
     }
 
     /// Always the same, so the window never changes its size.
@@ -43,8 +49,8 @@ struct PanelView: View {
         } else if model.rows.isEmpty {
             VStack(spacing: 12) {
                 PortalView(state: PortalState(isRunning: model.isWindowOpen)).frame(height: 88).accessibilityHidden(true)
-                Text(model.isNetworkDenied ? "Turn on Catapult in System Settings → Privacy & Security → Local Network."
-                     : "Open Catapult on your other Mac.")
+                Text(model.problem ?? (model.isNetworkDenied ? "Turn on Catapult in System Settings → Privacy & Security → Local Network."
+                     : "Open Catapult on your other Mac."))
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             .padding(.horizontal, 20)
@@ -70,6 +76,7 @@ struct PanelView: View {
         if model.pairRequest != nil || model.pinShown != nil || model.pinAsked != nil { return "Pair your Macs" }
         if !model.waiting.isEmpty { return "Choose a Mac" }
         if !model.rows.isEmpty { return "Send to" }
+        if model.problem != nil { return "Catapult could not start" }
         return model.isNetworkDenied ? "No access to the network" : "Looking for Macs…"
     }
 
@@ -109,7 +116,9 @@ struct PanelView: View {
         if let tipText {
             Text(tipText)
                 .font(.caption)
-                .fixedSize()
+                // A long one takes two lines, so that it never covers the icons.
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
@@ -171,9 +180,10 @@ private struct MacTile: View {
                     .accessibilityHidden(true)
                 VStack(spacing: 2) {
                     Text(row.name).font(isLarge ? .title3.weight(.semibold) : .callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(isLime ? onLime : .primary)
                     Text(isTargeted ? "Let go to send" : row.caption)
                         .font((isLarge ? Font.callout : .caption).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isLime ? AnyShapeStyle(onLime) : AnyShapeStyle(.secondary))
                         .lineLimit(isLarge ? 2 : 1).truncationMode(.middle).multilineTextAlignment(.center)
                 }
             }
@@ -194,8 +204,11 @@ private struct MacTile: View {
         .dropDestination(for: URL.self) { urls, _ in
             model.send(urls, to: row.id)
             return true
-        } isTargeted: { isTargeted = $0 }
-        .contextMenu { if model.isPaired(row) { Button("Unpair") { model.unpair(row) } } }
+        } isTargeted: {
+            isTargeted = $0
+            model.isHolding = $0
+        }
+        .contextMenu { if model.isPaired(row) { Button("Unpair") { model.unpair(row.id) } } }
         .accessibilityElement(children: .contain)
     }
 
@@ -214,7 +227,7 @@ private struct MacTile: View {
     private var fill: some View {
         GeometryReader { space in
             ZStack(alignment: .leading) {
-                if isTargeted || row.progress != nil || row.isDone { lime.opacity(0.22) } else { Color.primary.opacity(isHovered ? 0.07 : 0.04) }
+                if isLime { lime.opacity(0.22) } else { Color.primary.opacity(isHovered ? 0.07 : 0.04) }
                 if isTargeted || row.isDone { lime.opacity(strong) }
                 if let progress = row.progress {
                     lime.opacity(strong).frame(width: space.size.width * progress).animation(.linear(duration: 0.1), value: progress)
@@ -224,9 +237,11 @@ private struct MacTile: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
+    private var isLime: Bool { isTargeted || row.progress != nil || row.isDone }
     private var lime: Color { Color(nsColor: Logo.lime) }
-    /// Darker in dark mode, where the text on it is white.
-    private var strong: Double { colorScheme == .dark ? 0.42 : 0.75 }
+    /// Darker in dark mode, where the text on it is white. Contrast is at least 4.5 to 1 in both.
+    private var strong: Double { colorScheme == .dark ? 0.15 : 0.75 }
+    private var onLime: Color { colorScheme == .dark ? .white : .black }
 }
 
 /// Something the user should know, over the end of the list, until it is closed.

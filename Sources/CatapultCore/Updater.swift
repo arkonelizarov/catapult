@@ -6,8 +6,10 @@ import Foundation
 public final class Updater {
     private let repository: String
     private let team: String
-    private let current: Version
+    private let launched: Version
     private let installed: URL
+    /// Someone may have replaced the app by hand while this copy runs on, so the disk is asked.
+    private var current: Version { Release.version(of: installed) ?? launched }
     /// Holds a download until it is installed.
     private let temporary: URL
     private nonisolated let requirement: String
@@ -37,14 +39,14 @@ public final class Updater {
     /// `app` is the running copy. `quit` ends it.
     public convenience init(app: Bundle, repository: String, team: String, quit: @escaping () -> Void) {
         let version = app.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        self.init(repository: repository, team: team, current: Version(version) ?? Version("0")!, installed: app.bundleURL,
+        self.init(repository: repository, team: team, current: Version(version) ?? Version("0.0.0")!, installed: app.bundleURL,
                   requirement: Signature.requirement(identifier: app.bundleIdentifier ?? "", team: team), network: Self.network,
                   reopen: { try Reopen.start($0, argument: Self.quietly) }, quit: quit)
     }
 
     init(repository: String, team: String, current: Version, installed: URL, temporary: URL = FileManager.default.temporaryDirectory,
          requirement: String, network: URLSessionConfiguration, reopen: @escaping (URL) throws -> Void, quit: @escaping () -> Void) {
-        (self.repository, self.team, self.current, self.installed) = (repository, team, current, installed)
+        (self.repository, self.team, self.launched, self.installed) = (repository, team, current, installed)
         (self.temporary, self.requirement, self.reopen, self.quit) = (temporary, requirement, reopen, quit)
         session = URLSession(configuration: network)
     }
@@ -55,7 +57,7 @@ public final class Updater {
     public func start(isEnabled: @escaping @MainActor () -> Bool, canRestart: @escaping @MainActor () -> Bool) {
         allow(isEnabled: isEnabled, canRestart: canRestart)
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(60))
+            try? await Task.sleep(for: .seconds(60))   // never cancelled, like the one below
             while let self {
                 await self.check()
                 try? await Task.sleep(for: .seconds(3600))
@@ -78,6 +80,7 @@ public final class Updater {
         let folder = temporary.appending(path: "Catapult-update-" + UUID().uuidString)
         defer { Unpack.remove(folder) }
         do {
+            let current = current
             let release = try await latestRelease()
             if current < release.version {
                 // Also when macOS runs a fresh download from a read-only place.

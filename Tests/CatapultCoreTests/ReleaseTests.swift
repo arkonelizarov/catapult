@@ -18,7 +18,7 @@ import Testing
                       "https://github.com/a/b/releases/tag/v0.2.0?x", "https://github.com/a/b/releases/tag/v0.2.0#x",
                       "https://github.com/a/b/releases/tag/v0.2.0 ", "https://github.com/a/b/releases/tag/0.2.0",
                       "https://github.com/a/b/releases/tag/vv0.2.0", "https://github.com/a/b/releases/tag/v", "https://github.com/a/b/releases/tag/vlatest",
-                      "https://github.com/a/b/releases/tag/v0.02.0", "https://github.com/a/b/releases/tag/v0.+2.0", "https://github.com/a/b/releases/tag/v0.2.0-beta",
+                      "https://github.com/a/b/releases/tag/v1.0", "https://github.com/a/b/releases/tag/v1", "https://github.com/a/b/releases/tag/v1.0.0.0", "https://github.com/a/b/releases/tag/v0.02.0", "https://github.com/a/b/releases/tag/v0.+2.0", "https://github.com/a/b/releases/tag/v0.2.0-beta",
                       "https://github.com/a/b/releases/tag/v../../../c"])
     func refusesAnotherAddress(_ location: String) {
         #expect(throws: CatapultError.self) { try Release(location: location, repository: "a/b") }
@@ -44,9 +44,9 @@ import Testing
 
     @Test func comparesVersions() throws {
         let current = try #require(Version("0.3.1"))
-        for newer in ["0.3.2", "0.3.10", "v0.4", "1", "0.3.1.1"] { #expect(current < Version(newer)!) }
-        for other in ["0.3.0", "0.2.9", "0.3.1", "v0.3.1.0", "0"] { #expect(!(current < Version(other)!)) }
-        for damaged in ["", "v", "0..1", "0.3.", "0.-3", "0.3.1-beta", "1.2.3.4.5", "99999999999999999999", " 1"] { #expect(Version(damaged) == nil) }
+        for newer in ["0.3.2", "0.3.10", "0.4.0", "1.0.0"] { #expect(current < Version(newer)!) }
+        for other in ["0.3.0", "0.2.9", "0.3.1", "0.0.0"] { #expect(!(current < Version(other)!)) }
+        for damaged in ["", "v", "0..1", "0.3.", "0.-3", "0.3.1-beta", "1.2.3.4", "1.0", "1", "v1.0.0", "99999999999999999999", " 1"] { #expect(Version(damaged) == nil) }
     }
 
     @Test func reportsAnAnswerThatBreaksOff() async throws {

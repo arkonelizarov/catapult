@@ -21,8 +21,8 @@ MainActor.assumeIsolated {
         try! image.representation(using: .png, properties: [:])!.write(to: folder.appending(path: name))
     }
 
-    @MainActor func shoot(_ model: AppModel, dark: Bool = false) -> NSBitmapImageRep {
-        let view = NSHostingView(rootView: PanelView(model: model).environment(\.controlActiveState, .key))
+    @MainActor func shoot(_ model: AppModel, dark: Bool = false, hovered: FooterItem? = nil) -> NSBitmapImageRep {
+        let view = NSHostingView(rootView: PanelView(model: model, hovered: hovered).environment(\.controlActiveState, .key))
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.frame = NSRect(origin: .zero, size: view.fittingSize)
         let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -59,6 +59,11 @@ MainActor.assumeIsolated {
         (model.autoLaunch, model.autoUpdate, model.shortcut) = (false, false, nil)
         return model
     }
+    @MainActor func special(problem: String? = nil, note: String? = nil) -> AppModel {
+        let model = AppModel(problem == nil ? [air] : [])
+        (model.problem, model.updateNote) = (problem, note)
+        return model
+    }
     let names = ["MacBook Air", "Mac mini", "Mac Studio", "iMac in the kitchen", "MacBook Pro"]
     let many = names.enumerated().map { $1 == "Mac mini" ? transfer(.moving, 62) : Row(id: $1, name: $1, caption: "Drop files here") }
     let shots = [
@@ -74,6 +79,9 @@ MainActor.assumeIsolated {
         shoot(off()), shoot(off(), dark: true),
         shoot(AppModel([air], message: "Turn on Auto-launch to receive files after a restart. Pair your Macs again: this Mac has a new key. "
                 + "If macOS asks, allow the local network again, so that Catapult finds your Macs.")),
+        shoot(special(note: "Move Catapult to Applications to update"), hovered: .update), shoot(off(), hovered: .shortcut),
+        shoot(special(problem: "Catapult could not read its key from the Keychain. Quit Catapult and open it again.")),
+        shoot(AppModel([transfer(.done, 100)]), dark: true),
     ]
     precondition(Set(shots.map(\.size.height)).count == 1, "The window must not change its size.")
     let columns = 4, lines = (shots.count + 3) / 4, cell = shots[0].size

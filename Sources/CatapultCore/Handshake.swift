@@ -55,13 +55,16 @@ struct Handshake {
     }
 
     /// The sending Mac asks its user for the PIN that the receiving Mac shows.
-    func enterPIN(_ greeting: Greeting, ask: @Sendable (_ peer: Device, _ attempt: Int) async -> String?) async throws {
+    func enterPIN(_ greeting: Greeting, ask: @escaping @Sendable (_ peer: Device, _ attempt: Int) async -> String?) async throws {
         let channel = greeting.channel
         for attempt in 1...Self.maxTries {
-            guard let pin = await ask(greeting.peer, attempt) else { throw CatapultError.cancelled }
+            // Listens already while the person types, to notice if the other Mac leaves: its PIN is of no use then.
+            let next = Task { try await channel.receive(.pin) }
+            defer { next.cancel() }
+            guard let pin = try await Self.answer(to: { await ask(greeting.peer, attempt) }, while: next) else { throw CatapultError.cancelled }
             let exchange = try PINExchange(pin: pin, session: greeting.session)
             try await channel.send(.pin, exchange.share)
-            let answer = try await channel.receive(.pin)
+            let answer = try await next.result()
             guard answer.count == 64 else { throw CatapultError.badData }
             let share = Data(answer.prefix(32))
             let key = try exchange.key(with: share, senderShare: exchange.share, receiverShare: share, session: greeting.session)
@@ -72,6 +75,28 @@ struct Handshake {
             try await channel.send(.proof)   // empty: wrong PIN, try again
         }
         throw CatapultError.wrongPIN
+    }
+
+    /// What the person answers, unless `message`, which is not due before, fails or comes first. Does not wait for the
+    /// person after that, or when cancelled.
+    private static func answer(to question: @escaping @Sendable () async -> String?, while message: Task<Data, any Error>) async throws -> String? {
+        let (answers, answer) = AsyncThrowingStream<String?, any Error>.makeStream()
+        let asking = Task {
+            answer.yield(await question())
+            answer.finish()
+        }
+        let watching = Task {
+            do {
+                _ = try await message.value
+                answer.finish(throwing: CatapultError.badData)
+            } catch { answer.finish(throwing: error) }
+        }
+        defer {
+            asking.cancel()
+            watching.cancel()
+        }
+        for try await pin in answers { return pin }
+        throw CatapultError.cancelled
     }
 
     /// The receiving Mac shows a PIN made for this connection only. `first` is the other side's first message.

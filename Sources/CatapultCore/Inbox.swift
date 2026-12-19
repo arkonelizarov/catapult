@@ -13,14 +13,16 @@ struct Inbox: Sendable {
     func receive(from channel: SecureChannel, began: @Sendable (Begin) -> Void, progress: @Sendable (Int64) -> Void) async throws -> [URL] {
         let begin = try await channel.receive(.begin, as: Begin.self)
         let staging = folder.appending(path: Self.prefix + UUID().uuidString)
+        // Gone already if all went well. Otherwise the next start tries again.
         defer { try? FileManager.default.removeItem(at: staging) }
         do {
             guard begin.bytes >= 0, begin.files >= 0 else { throw CatapultError.badData }
+            try ReceivedFolder.make(folder)
             // Only a delivery that fits is announced.
             if let free = freeSpace(folder), free < begin.bytes { throw CatapultError.noSpace }
             began(begin)
             let urls = try await local {
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 try await channel.send(.reply, json: Reply(problem: nil))
                 return try await unpack(channel, into: staging, limit: begin.bytes, progress: progress)
             }
@@ -31,6 +33,7 @@ struct Inbox: Sendable {
             switch error {
             case .interrupted, .cancelled, .timedOut: break
             default:
+                // It may have left, and then there is nobody to tell.
                 try? await channel.send(.reply, json: Reply(problem: error.localizedDescription))
                 // Keep reading until the sender has seen the reason and hangs up.
                 try? await withTimeout(.seconds(5)) { while true { _ = try await channel.receive() } }
@@ -71,14 +74,14 @@ struct Inbox: Sendable {
                 folderPaths.insert(entry.path)
             case .link:
                 // Made last, so that no file can be written through one to another place.
-                guard let target = entry.target, Entry.staysInside(target, from: parts) else { throw CatapultError.badData }
+                guard let target = entry.target, target.utf8.count <= Entry.maxPath, Entry.staysInside(target, from: parts) else { throw CatapultError.badData }
                 links.append((url, target))
             case .file:
                 guard entry.size >= 0, entry.size <= limit - received else { throw CatapultError.badData }
                 let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
                 guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
                 let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-                defer { try? file.close() }
+                defer { try? file.close() }   // `write` has already told of every problem
                 try quarantine(url.path)
                 var left = entry.size
                 while left > 0 {
@@ -101,9 +104,10 @@ struct Inbox: Sendable {
     }
 
     private static func parts(of path: String) throws -> [String] {
+        guard path.utf8.count <= Entry.maxPath else { throw CatapultError.unsafePath(Handshake.shown(path, limit: 80)) }
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count <= 200, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }) else {
-            throw CatapultError.unsafePath(String(path.prefix(80)))
+            throw CatapultError.unsafePath(Handshake.shown(path, limit: 80))
         }
         return parts
     }
@@ -140,7 +144,7 @@ struct Inbox: Sendable {
         }
     }
 
-    /// Removes what a crash may have left behind.
+    /// Removes what a crash may have left behind. If the folder is not there now, there is nothing to remove.
     static func clean(_ folder: URL) {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(prefix) {
             try? FileManager.default.removeItem(at: folder.appending(path: name))

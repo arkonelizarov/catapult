@@ -43,7 +43,7 @@ private func run(_ tool: String, _ arguments: String..., in folder: URL? = nil) 
     process.currentDirectoryURL = folder
     process.standardError = FileHandle.nullDevice
     try process.run()
-    process.waitUntilExit()
+    try end(of: process, tool)
     #expect(process.terminationStatus == 0, "\(tool)")
 }
 
@@ -83,7 +83,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         forget.executableURL = URL(filePath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
         forget.arguments = ["-u", installed.path]
         (forget.standardOutput, forget.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice)
-        if (try? forget.run()) != nil { forget.waitUntilExit() }
+        if (try? forget.run()) != nil { try? end(of: forget, "lsregister", seconds: 10) }
         try? files.removeItem(at: folder)
     }
 
@@ -173,6 +173,15 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
             #expect(await notes(updater()) == ["Checking…", "Up to date · 0.1.0"])
             try expectUntouched("\(version)")
         }
+    }
+
+    /// Someone put a newer copy in place by hand while the old one runs on.
+    @Test func looksAtTheCopyOnTheDisk() async throws {
+        try makeApp(installed, version: "0.2.0")
+        FakeGitHub.asked = []
+        FakeGitHub.answers = [FakeGitHub.latest: .release("0.2.0")]
+        #expect(await notes(updater()) == ["Checking…", "Up to date · 0.2.0"])
+        #expect(FakeGitHub.asked == [FakeGitHub.latest])
     }
 
     @Test func aBadDownloadIsNotInstalled() async throws {

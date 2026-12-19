@@ -21,6 +21,8 @@ public struct Peer: Identifiable, Hashable, Sendable {
 /// Something happened to a transfer.
 public struct TransferEvent: Sendable {
     public enum Step: Sendable {
+        /// The first thing that is sent about an outgoing transfer.
+        case connecting
         /// The other Mac wants to pair: ask the person here, then call `answer`.
         case wantsToPair
         /// The person at the other Mac is asked.
@@ -47,7 +49,19 @@ public struct TransferEvent: Sendable {
 public actor Node {
     public static let service = "_catapult._tcp"
 
-    public enum Discovery: Sendable { case peers([Peer]), notAllowed }
+    public enum Discovery: Sendable {
+        case peers([Peer]), notAllowed
+        /// Another Mac has the same key, and this one is to take a new one.
+        case twin
+    }
+
+    /// How long to wait for what may never come.
+    struct Limits: Sendable {
+        /// For the person at either Mac, while pairing.
+        var question = Duration.seconds(180)
+        /// For anything to move. Long, because the other Mac may first have to get a file from iCloud.
+        var silence = Duration.seconds(600)
+    }
 
     /// Each stream is for one reader.
     public nonisolated let events: AsyncStream<TransferEvent>
@@ -58,6 +72,7 @@ public actor Node {
     private let store: DeviceStore
     private let name: String
     private let inbox: @Sendable () -> Inbox
+    private let limits: Limits
     private let askPIN: @Sendable (_ peer: Device, _ attempt: Int) async -> String?
 
     private var listener: NWListener?
@@ -68,6 +83,7 @@ public actor Node {
     /// Connections that have not yet shown who they are.
     private var strangers = 0
     private var isPairing = false
+    private var isStopped = false
     private var failedPairings = 0
     private var pairingPausedUntil = ContinuousClock.now
 
@@ -76,11 +92,12 @@ public actor Node {
         self.init(store: store, name: name, inbox: { Inbox(folder: folder()) }, askPIN: askPIN)
     }
 
-    init(store: DeviceStore, name: String, inbox: @escaping @Sendable () -> Inbox,
+    init(store: DeviceStore, name: String, inbox: @escaping @Sendable () -> Inbox, limits: Limits = .init(),
          askPIN: @escaping @Sendable (_ peer: Device, _ attempt: Int) async -> String?) {
         self.store = store
         self.name = name
         self.inbox = inbox
+        self.limits = limits
         self.askPIN = askPIN
         (events, emit) = AsyncStream.makeStream()
         (discovery, emitDiscovery) = AsyncStream.makeStream()
@@ -96,9 +113,12 @@ public actor Node {
     }
 
     private func startListener() {
+        guard !isStopped else { return }
         listener?.cancel()
         guard let listener = try? NWListener(using: Wire.parameters(peerToPeer: true)) else { return retry { await $0.startListener() } }
-        listener.service = .init(name: name, type: Self.service, txtRecord: NWTXTRecord(["id": store.id]))
+        var record = ["id": store.id]
+        if let mark = store.mark { record["mac"] = mark }
+        listener.service = .init(name: name, type: Self.service, txtRecord: NWTXTRecord(record))
         listener.newConnectionHandler = { [weak self] connection in Task { await self?.accept(connection) } }
         listener.stateUpdateHandler = { [weak self] state in
             if case .failed = state { Task { await self?.retry { await $0.startListener() } } }
@@ -108,16 +128,21 @@ public actor Node {
     }
 
     private func startBrowser() {
+        guard !isStopped else { return }
         browser?.cancel()
         let parameters = NWParameters()
         parameters.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.service, domain: nil), using: parameters)
-        let ownID = store.id, output = emitDiscovery
+        let ownID = store.id, ownMark = store.mark, output = emitDiscovery
         browser.browseResultsChangedHandler = { results, _ in
             var peers: [String: Peer] = [:]
             for result in results {
                 guard case .service(let name, _, _, _) = result.endpoint, case .bonjour(let record) = result.metadata,
-                      let id = record["id"], id != ownID else { continue }
+                      let id = record["id"] else { continue }
+                guard id != ownID else {
+                    if MacKey.givesWay(ownMark, to: record["mac"]) { output.yield(.twin) }
+                    continue
+                }
                 peers[id] = Peer(id: id, name: Handshake.clean(name), endpoint: result.endpoint)
             }
             output.yield(.peers(peers.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }))
@@ -135,7 +160,7 @@ public actor Node {
 
     private func retry(_ action: @escaping @Sendable (Node) async -> Void) {
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(3))   // never cancelled
             if let self { await action(self) }
         }
     }
@@ -150,14 +175,20 @@ public actor Node {
         let (states, output) = AsyncStream<NWListener.State>.makeStream()
         listener.stateUpdateHandler = { output.yield($0) }
         listener.start(queue: Wire.queue)
-        for await state in states {
-            if case .ready = state { return listener.port!.rawValue }
-            if case .failed(let error) = state { throw error }
+        return try await withTimeout(.seconds(10)) {
+            for await state in states {
+                if case .ready = state { return listener.port!.rawValue }
+                if case .failed(let error) = state { throw error }
+            }
+            throw CatapultError.interrupted
         }
-        throw CatapultError.interrupted
     }
 
+    /// For good. Nothing more comes from `events` and `discovery`.
     public func stop() {
+        isStopped = true
+        emit.finish()
+        emitDiscovery.finish()
         listener?.cancel()
         browser?.cancel()
         tasks.values.forEach { $0.task.cancel() }
@@ -169,7 +200,9 @@ public actor Node {
     @discardableResult
     public func send(_ urls: [URL], to peer: Peer) -> UUID {
         let id = UUID()
-        run(id, peer.id, peer.name, isIncoming: false) { [store, name, askPIN] report in
+        run(id, peer.id, peer.name, isIncoming: false) { [store, name, limits, askPIN] report in
+            // At once: listing a large folder or waking the other Mac takes a while.
+            report(.connecting)
             let wire = Wire(NWConnection(to: peer.endpoint, using: Wire.parameters(peerToPeer: true)))
             defer { wire.close() }
             // Listed before connecting, so that an unreadable file shows up at once.
@@ -183,14 +216,14 @@ public actor Node {
             if greeting.needsPIN {
                 // The person at the other Mac answers first.
                 report(.waiting)
-                try await withTimeout(.seconds(180)) { try await greeting.channel.receive(.reply, as: Reply.self) }.check()
-                try await handshake.enterPIN(greeting, ask: askPIN)
+                try await withTimeout(limits.question) { try await greeting.channel.receive(.reply, as: Reply.self) }.check()
+                try await withTimeout(limits.question) { try await handshake.enterPIN(greeting, ask: askPIN) }
                 report(.paired)
             } else { try store.rename(greeting.peer) }
             if outbox.leftOut > 0 { report(.leftOut(links: outbox.leftOut)) }
             report(.started(title: outbox.begin.title, files: outbox.begin.files, bytes: outbox.begin.bytes))
             let meter = Meter(total: outbox.begin.bytes) { report(.progress($0)) }
-            try await outbox.send(over: greeting.channel) { meter.update($0) }
+            try await wire.whileMoving(limit: limits.silence) { try await outbox.send(over: greeting.channel) { meter.update($0) } }
             return []
         }
         return id
@@ -212,6 +245,7 @@ public actor Node {
         }
         // Nothing appears on this Mac while pairing is paused.
         guard !greeting.needsPIN || beginPairing() else {
+            // If it has already left, it needs no answer.
             try? await withTimeout(.seconds(5)) {
                 try await greeting.channel.send(.reply, json: Reply(problem: CatapultError.pairingPaused.localizedDescription))
                 _ = try await greeting.channel.receive()
@@ -222,7 +256,7 @@ public actor Node {
         strangers -= 1
 
         let id = UUID()
-        run(id, greeting.peer.id, greeting.peer.name, isIncoming: true) { [store, inbox] report in
+        run(id, greeting.peer.id, greeting.peer.name, isIncoming: true) { [store, inbox, limits] report in
             defer { wire.close() }
             let channel = greeting.channel
             if greeting.needsPIN {
@@ -235,10 +269,12 @@ public actor Node {
                 report(.paired)
             } else { try store.rename(greeting.peer) }
             let meter = Meter { report(.progress($0)) }
-            return try await inbox().receive(from: channel, began: {
-                meter.total = $0.bytes
-                report(.started(title: Handshake.clean($0.title), files: $0.files, bytes: $0.bytes))
-            }, progress: { meter.update($0) })
+            return try await wire.whileMoving(limit: limits.silence) {
+                try await inbox().receive(from: channel, began: {
+                    meter.total = $0.bytes
+                    report(.started(title: Handshake.clean($0.title), files: $0.files, bytes: $0.bytes))
+                }, progress: { meter.update($0) })
+            }
         }
     }
 
@@ -262,7 +298,7 @@ public actor Node {
         }
         defer { first.cancel() }
         report(.wantsToPair)
-        try await withTimeout(.seconds(180)) {
+        try await withTimeout(limits.question) {
             guard let isAllowed = try await answers.first(where: { _ in true }) else { throw CatapultError.cancelled }
             guard isAllowed else {
                 try await channel.send(.reply, json: Reply(problem: CatapultError.declined.localizedDescription))
@@ -325,7 +361,8 @@ public actor Node {
     }
 }
 
-/// Passes on progress at most 20 times a second, and always the end.
+/// Passes on progress at most 20 times a second, and always the end. Unchecked is right here: only the one task that
+/// moves the files uses it, one call after another.
 private final class Meter: @unchecked Sendable {
     var total: Int64
     private var last = ContinuousClock.now - .seconds(1)

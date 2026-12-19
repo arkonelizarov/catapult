@@ -23,6 +23,8 @@ struct Entry: Codable, Sendable {
 
     /// Files, folders and links in one delivery.
     static let limit = 1_000_000
+    /// Bytes in a path or in where a link points. macOS takes no longer ones, and they wait in memory.
+    static let maxPath = 1024
 
     /// Whether a link at `path` can only lead to something in the same delivered folder. ".." is allowed only at the
     /// start, where it climbs out of real folders; after a name it could climb out of wherever another link leads.
@@ -112,7 +114,7 @@ struct Outbox: Sendable {
             try await channel.send(.entry, json: entry)
             guard entry.kind == .file, entry.size > 0 else { continue }
             guard let file = try? FileHandle(forReadingFrom: item.url) else { throw CatapultError.unreadable(item.url.lastPathComponent) }
-            defer { try? file.close() }
+            defer { try? file.close() }   // only read, so nothing can be lost
             var left = entry.size
             while left > 0 {
                 guard let data = try? file.read(upToCount: Int(min(left, Int64(SecureChannel.chunk)))) else {

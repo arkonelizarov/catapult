@@ -2,13 +2,15 @@ import CryptoKit
 import Foundation
 import Network
 
-/// One network connection as async calls. Cancelling the task that uses it closes it.
+/// One network connection as async calls. Cancelling the task that uses it closes it. Unchecked is right here:
+/// `NWConnection` may be used from any thread, and the lock guards what changes.
 final class Wire: @unchecked Sendable {
     static let queue = DispatchQueue(label: "catapult.network", qos: .userInitiated)
 
     private let connection: NWConnection
     private let lock = NSLock()
     private var isClosed = false
+    private var lastMoved = ContinuousClock.now
 
     init(_ connection: NWConnection) { self.connection = connection }
 
@@ -50,6 +52,7 @@ final class Wire: @unchecked Sendable {
     func write(_ data: Data) async throws {
         try await run { continuation in
             self.connection.send(content: data, completion: .contentProcessed { error in
+                self.moved()
                 if error == nil { continuation.resume() } else { continuation.resume(throwing: CatapultError.interrupted) }
             })
         }
@@ -58,9 +61,30 @@ final class Wire: @unchecked Sendable {
     func read(_ count: Int) async throws -> Data {
         try await run { continuation in
             self.connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, _ in
+                self.moved()
                 if let data, data.count == count { continuation.resume(returning: data) }
                 else { continuation.resume(throwing: CatapultError.interrupted) }
             }
+        }
+    }
+
+    private func moved() { lock.withLock { lastMoved = .now } }
+
+    /// Runs `body` and gives up, closing the connection, when no message has come or gone for `limit`. A program that
+    /// hangs on the other Mac keeps its connection, so nothing else would end this.
+    func whileMoving<T: Sendable>(limit: Duration, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        moved()
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask(operation: body)
+            group.addTask {
+                while true {
+                    let left = limit - (.now - self.lock.withLock { self.lastMoved })
+                    guard left > .zero else { throw CatapultError.timedOut }
+                    try await Task.sleep(for: left)
+                }
+            }
+            defer { group.cancelAll() }
+            do { return try await group.next()! } catch is CancellationError { throw CatapultError.cancelled }
         }
     }
 
@@ -76,6 +100,7 @@ final class Wire: @unchecked Sendable {
     }
 }
 
+/// Lets only the first one through. Unchecked is right here: the lock guards all it has.
 private final class Once: @unchecked Sendable {
     private let lock = NSLock()
     private var isClaimed = false
@@ -83,7 +108,8 @@ private final class Once: @unchecked Sendable {
 }
 
 /// Encrypted, numbered messages. Each direction has its own key, so nothing can be replayed, reordered or reflected.
-/// One task may send while another receives.
+/// One task may send while another receives. Unchecked is right here: each direction has its own counter, and only one
+/// task at a time uses a direction.
 final class SecureChannel: @unchecked Sendable {
     enum Kind: UInt8 { case identity = 1, trust, pin, proof, begin, entry, data, end, reply }
 
