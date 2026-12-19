@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import CatapultCore
 
-@Suite struct ReleaseTests {
+@Suite(.timeLimit(.minutes(1))) struct ReleaseTests {
     private func release(tag: String = "v0.2.0", name: String = "Catapult.zip", size: Int = 900_000,
                          url: String = "https://github.com/a/b/Catapult.zip") throws -> Release {
         try Release(json: Data(#"{"tag_name":"\#(tag)","assets":[{"name":"\#(name)","size":\#(size),"browser_download_url":"\#(url)"}]}"#.utf8))

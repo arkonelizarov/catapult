@@ -593,6 +593,15 @@ final class Relay: Sendable {
         #expect(try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted() == before)
     }
 
+    @Test func removesWhatACrashLeft() throws {
+        let b = try Mac("B")
+        for name in [Inbox.prefix + UUID().uuidString, "Trip", ".hidden"] {
+            try FileManager.default.createDirectory(at: b.inboxFolder.appending(path: name + "/in"), withIntermediateDirectories: true)
+        }
+        Inbox.clean(b.inboxFolder)
+        #expect(b.inboxNames == [".hidden", "Trip"])
+    }
+
     @Test func saysWhenFilesCannotBeWritten() async throws {
         let a = try Mac("A"), b = try Mac("B")
         try introduce(a, b)

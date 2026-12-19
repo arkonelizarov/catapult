@@ -27,7 +27,7 @@ final class AppModel: ObservableObject {
     /// Install new versions by itself. Turning it on checks at once.
     @Published var autoUpdate: Bool {
         didSet {
-            UserDefaults.standard.set(autoUpdate, forKey: "autoUpdate")
+            Self.choices.autoUpdate = autoUpdate
             if autoUpdate, !oldValue { Task { await updater.check() } }
         }
     }
@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
         }
     }
     private var lastUsed = ContinuousClock.now
+    private let loginItem = MainAppLogin()
 
     /// Opens and closes the window from any app; nil when turned off.
     @Published private(set) var shortcut: Shortcut?
@@ -66,21 +67,19 @@ final class AppModel: ObservableObject {
 
     init() {
         former.takeSettings()
-        autoUpdate = UserDefaults.standard.object(forKey: "autoUpdate") as? Bool ?? true
-        let saved = UserDefaults.standard.data(forKey: "shortcut")
-        shortcut = saved == nil ? .standard : saved.flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) }
+        autoUpdate = Self.choices.autoUpdate
+        shortcut = Self.choices.shortcut(standard: .standard)
         func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
-        updater = Updater(repository: info("CatapultUpdateRepository"), team: info("CatapultTeam"))
+        updater = Updater(app: .main, repository: info("CatapultUpdateRepository"), team: info("CatapultTeam"), quit: { NSApp.terminate(nil) })
     }
 
     func start() {
-        if UserDefaults.standard.bool(forKey: "started") { readLoginItem() } else {
-            if former.isDue, former.autoLaunch != true {
-                // Not turned on again for someone who may have turned it off.
-                autoLaunch = false
-                if former.autoLaunch == nil { tellOnce("Turn on Auto-launch to receive files after a restart.") }
-            } else { updateLoginItem() }
-            UserDefaults.standard.set(true, forKey: "started")
+        switch AutoLaunch.atStart(UserDefaults.standard, former: former) {
+        case .turnOn: updateLoginItem()
+        case .leave: readLoginItem()
+        case .leaveAndTell:
+            readLoginItem()
+            tellOnce("Turn on Auto-launch to receive files after a restart.")
         }
         updater.onNote = { [weak self] in self?.updateNote = $0 }
         updater.start(isEnabled: { [weak self] in self?.autoUpdate ?? false },
@@ -209,7 +208,7 @@ final class AppModel: ObservableObject {
     func use(_ new: Shortcut?) {
         message = nil
         shortcut = new
-        UserDefaults.standard.set(new.flatMap { try? JSONEncoder().encode($0) } ?? Data(), forKey: "shortcut")
+        Self.choices.setShortcut(new)
         isRecording = false
     }
 
@@ -244,9 +243,8 @@ final class AppModel: ObservableObject {
 
     // MARK: - Received files
 
-    nonisolated static var folder: URL {
-        UserDefaults.standard.string(forKey: "folder").map { URL(filePath: $0) } ?? .homeDirectory.appending(path: "Catapult")
-    }
+    private nonisolated static var choices: Choices { Choices(UserDefaults.standard) }
+    nonisolated static var folder: URL { choices.folder }
 
     func openFolder() {
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
@@ -260,7 +258,7 @@ final class AppModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url { UserDefaults.standard.set(url.path, forKey: "folder") }
+        if panel.runModal() == .OK, let url = panel.url { Self.choices.folder = url }
     }
 
     func reveal(_ urls: [URL]) { NSWorkspace.shared.activateFileViewerSelecting(urls) }
@@ -318,22 +316,28 @@ final class AppModel: ObservableObject {
     }
 
     private func readLoginItem() {
-        let isOn = SMAppService.mainApp.status == .enabled
+        let isOn = loginItem.state == .on
         if autoLaunch != isOn { autoLaunch = isOn }
     }
 
     /// Makes macOS do what the icon says, and then the icon say what is true.
     private func updateLoginItem() {
-        let service = SMAppService.mainApp, isWanted = autoLaunch
-        guard isWanted != (service.status == .enabled) else { return }
-        message = nil
-        do {
-            if isWanted { try service.register() } else { try service.unregister() }
-        } catch { NSLog("Catapult could not change the login item: %@", error.localizedDescription) }
-        guard isWanted != (service.status == .enabled) else { return }
-        // Once turned off in System Settings, it can only be allowed again there.
-        message = isWanted ? "Allow Catapult in System Settings → General → Login Items." : "Could not change Auto-launch."
+        guard autoLaunch != (loginItem.state == .on) else { return }
+        message = AutoLaunch.set(autoLaunch, loginItem)
         // After this change is done, so that the window notices the second one.
-        Task { readLoginItem() }
+        if message != nil { Task { readLoginItem() } }
     }
+}
+
+/// macOS keeps the login item itself, so nothing is written to LaunchAgents.
+private struct MainAppLogin: LoginItem {
+    var state: LoginItemState {
+        switch SMAppService.mainApp.status {
+        case .enabled: .on
+        case .requiresApproval: .needsApproval
+        default: .off
+        }
+    }
+    func turnOn() throws { try SMAppService.mainApp.register() }
+    func turnOff() throws { try SMAppService.mainApp.unregister() }
 }

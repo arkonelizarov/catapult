@@ -1,9 +1,9 @@
 import Foundation
 
-public enum Update {
+enum Update {
     /// Installs once Catapult is not in use, or not at all if auto-update is turned off meanwhile.
     @MainActor
-    public static func whenUnused(isEnabled: @MainActor () -> Bool, canRestart: @MainActor () -> Bool, pause: Duration = .seconds(1),
+    static func whenUnused(isEnabled: @MainActor () -> Bool, canRestart: @MainActor () -> Bool, pause: Duration = .seconds(1),
                                   check: @MainActor () async throws -> Void, install: @MainActor () throws -> Void) async throws {
         while isEnabled() {
             if canRestart() {
