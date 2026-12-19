@@ -62,6 +62,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
     private let folder: URL, installed: URL
     private static let accepted = "identifier \"com.example.catapult\""
     private var opened: [URL] = [], quits = 0, isEnabled = true, isUnused = true
+    private var leftAtQuit: [String]?
 
     init() throws {
         folder = files.temporaryDirectory.appending(path: "catapult-updater-" + UUID().uuidString)
@@ -112,7 +113,10 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         let network = Updater.network
         network.protocolClasses = [FakeGitHub.self]
         let updater = Updater(repository: "example/example", team: team, current: Version("0.1.0")!, installed: installed, temporary: folder.appending(path: "downloads"), requirement: requirement,
-                              network: network, reopen: reopen ?? { [unowned self] in opened.append($0) }, quit: { [unowned self] in quits += 1 })
+                              network: network, reopen: reopen ?? { [unowned self] in opened.append($0) }, quit: { [unowned self] in
+                                  quits += 1
+                                  leftAtQuit = try? downloads()
+                              })
         updater.allow(isEnabled: { [unowned self] in isEnabled }, canRestart: { [unowned self] in isUnused })
         return updater
     }
@@ -141,7 +145,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         try run("/usr/bin/codesign", "--verify", "--strict", installed.path)
         #expect(opened == [installed] && quits == 1)
         #expect(try files.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path) == ["Catapult.app"])
-        #expect(try downloads().isEmpty, "The archive must go too.")
+        #expect(leftAtQuit == [], "Quitting skips the usual cleanup, and the archive must go too.")
     }
 
     @Test func loadsOnlyWhatIsNewer() async throws {
