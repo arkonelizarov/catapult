@@ -42,18 +42,31 @@ private func run(_ tool: String, _ arguments: String..., in folder: URL? = nil) 
 
 private var files: FileManager { .default }
 
+/// Gives a folder in the archive the permissions 0300.
+private func lock(_ name: String, in zip: Data) throws -> Data {
+    var bytes = [UInt8](zip), count = 0
+    let name = Array(name.utf8)
+    // The list at the end of a zip has the permissions 38 bytes into each entry, and the name after 46.
+    for start in bytes.indices.dropLast(46 + name.count) where bytes[start..<start + 4] == [0x50, 0x4B, 1, 2] && Array(bytes[start + 46..<start + 46 + name.count]) == name
+        && Int(bytes[start + 28]) == name.count {
+        (bytes[start + 40], bytes[start + 41]) = (0o300, 0x40)
+        count += 1
+    }
+    #expect(count == 1)
+    return Data(bytes)
+}
+
 /// Whatever goes wrong with an update, the installed copy stays. The apps here are made up: they have another identifier
 /// and are signed by nobody, which is all that the real requirement would not accept.
 @Suite(.serialized, .timeLimit(.minutes(2))) @MainActor final class UpdaterTests {
     private let folder: URL, installed: URL
     private static let accepted = "identifier \"com.example.catapult\""
     private var opened: [URL] = [], quits = 0, isEnabled = true, isUnused = true
-    private var left: [String] = []
 
     init() throws {
         folder = files.temporaryDirectory.appending(path: "catapult-updater-" + UUID().uuidString)
         installed = folder.appending(path: "Applications/Catapult.app")
-        left = try Self.downloads()
+        try files.createDirectory(at: folder.appending(path: "downloads"), withIntermediateDirectories: true)
         try makeApp(installed, version: "0.1.0")
     }
     deinit {
@@ -66,8 +79,8 @@ private var files: FileManager { .default }
         try? files.removeItem(at: folder)
     }
 
-    private static func downloads() throws -> [String] {
-        try files.contentsOfDirectory(atPath: files.temporaryDirectory.path).filter { $0.hasPrefix("Catapult-update-") }.sorted()
+    private func downloads() throws -> [String] {
+        try files.contentsOfDirectory(atPath: folder.appending(path: "downloads").path)
     }
 
     private func makeApp(_ app: URL, version: String, identifier: String = "com.example.catapult") throws {
@@ -98,7 +111,7 @@ private var files: FileManager { .default }
     private func updater(team: String = "ABCDE12345", requirement: String = accepted, reopen: ((URL) throws -> Void)? = nil) -> Updater {
         let network = Updater.network
         network.protocolClasses = [FakeGitHub.self]
-        let updater = Updater(repository: "example/example", team: team, current: Version("0.1.0")!, installed: installed, requirement: requirement,
+        let updater = Updater(repository: "example/example", team: team, current: Version("0.1.0")!, installed: installed, temporary: folder.appending(path: "downloads"), requirement: requirement,
                               network: network, reopen: reopen ?? { [unowned self] in opened.append($0) }, quit: { [unowned self] in quits += 1 })
         updater.allow(isEnabled: { [unowned self] in isEnabled }, canRestart: { [unowned self] in isUnused })
         return updater
@@ -117,7 +130,7 @@ private var files: FileManager { .default }
         try run("/usr/bin/codesign", "--verify", "--strict", installed.path)
         #expect(try files.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path) == ["Catapult.app"], comment)
         #expect(opened.isEmpty && quits == 0, comment)
-        #expect(try Self.downloads() == left, comment)
+        #expect(try downloads().isEmpty, comment)
     }
 
     @Test func installsANewerRelease() async throws {
@@ -128,7 +141,7 @@ private var files: FileManager { .default }
         try run("/usr/bin/codesign", "--verify", "--strict", installed.path)
         #expect(opened == [installed] && quits == 1)
         #expect(try files.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path) == ["Catapult.app"])
-        #expect(try Self.downloads() == left, "The archive must go too.")
+        #expect(try downloads().isEmpty, "The archive must go too.")
     }
 
     @Test func loadsOnlyWhatIsNewer() async throws {
@@ -158,6 +171,10 @@ private var files: FileManager { .default }
             ("another identifier", other(try makeZip(identifier: "com.example.other")), true),
             ("changed after it was signed", other(try makeZip { try Data("x".utf8).write(to: $0.appending(path: "Contents/more")) }), true),
             ("something next to the app", other(try makeZip { try Data().write(to: $0.deletingLastPathComponent().appending(path: "more")) }), true),
+            ("a locked folder", other(try lock("Catapult.app/locked/", in: makeZip {
+                try files.createDirectory(at: $0.appending(path: "locked"), withIntermediateDirectories: true)
+                try Data("x".utf8).write(to: $0.appending(path: "locked/file"))
+            })), true),
             ("a link instead of the app", other(try makeZip {
                 // It leads to an app that is right in every other way.
                 let elsewhere = self.folder.appending(path: "Elsewhere.app")
@@ -233,7 +250,7 @@ private var files: FileManager { .default }
         #expect(await notes(updater(reopen: { _ in throw CatapultError.file("No shell") })) == ["Checking…", "Updating to 0.2.0…", "Could not update"])
         #expect(quits == 0)
         try run("/usr/bin/codesign", "--verify", "--strict", installed.path)
-        #expect(try Self.downloads() == left)
+        #expect(try downloads().isEmpty)
     }
 }
 
@@ -295,6 +312,17 @@ private var files: FileManager { .default }
         // Refused or put inside: either is fine.
         try? await Unpack.zip(zip, to: folder.appending(path: "in"), maxSize: 1000)
         #expect(!files.fileExists(atPath: folder.appending(path: "outside").path))
+    }
+
+    @Test func refusesAndRemovesALockedFolder() async throws {
+        let locked = folder.appending(path: "Some.app/locked"), zip = folder.appending(path: "locked.zip"), out = folder.appending(path: "out")
+        try files.createDirectory(at: locked, withIntermediateDirectories: true)
+        try lock("Some.app/locked/", in: Data(contentsOf: makeZip(Data("x".utf8)))).write(to: zip)
+        await #expect(throws: Unpack.Failure.damaged) { try await Unpack.zip(zip, to: out, maxSize: 1_000_000) }
+        let unpacked = try files.attributesOfItem(atPath: out.appending(path: "Some.app/locked").path)
+        #expect(unpacked[.posixPermissions] as? Int == 0o300, "The test zip must be a right one.")
+        Unpack.remove(out)
+        #expect(!files.fileExists(atPath: out.path))
     }
 
     /// It could lead to another app on this Mac.

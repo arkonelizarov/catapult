@@ -8,6 +8,8 @@ public final class Updater {
     private let team: String
     private let current: Version
     private let installed: URL
+    /// Holds a download until it is installed.
+    private let temporary: URL
     private nonisolated let requirement: String
     private nonisolated let session: URLSession
     private let reopen: (URL) throws -> Void
@@ -40,10 +42,10 @@ public final class Updater {
                   reopen: { try Reopen.start($0, argument: Self.quietly) }, quit: quit)
     }
 
-    init(repository: String, team: String, current: Version, installed: URL, requirement: String, network: URLSessionConfiguration,
-         reopen: @escaping (URL) throws -> Void, quit: @escaping () -> Void) {
+    init(repository: String, team: String, current: Version, installed: URL, temporary: URL = FileManager.default.temporaryDirectory,
+         requirement: String, network: URLSessionConfiguration, reopen: @escaping (URL) throws -> Void, quit: @escaping () -> Void) {
         (self.repository, self.team, self.current, self.installed) = (repository, team, current, installed)
-        (self.requirement, self.reopen, self.quit) = (requirement, reopen, quit)
+        (self.temporary, self.requirement, self.reopen, self.quit) = (temporary, requirement, reopen, quit)
         session = URLSession(configuration: network)
     }
 
@@ -73,8 +75,8 @@ public final class Updater {
         defer { isRunning = false }
         clearing?.cancel()
         onNote("Checking…")
-        let folder = FileManager.default.temporaryDirectory.appending(path: "Catapult-update-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        let folder = temporary.appending(path: "Catapult-update-" + UUID().uuidString)
+        defer { Unpack.remove(folder) }
         do {
             let release = try await latestRelease()
             if current < release.version {
@@ -147,7 +149,7 @@ public final class Updater {
         _ = try FileManager.default.replaceItemAt(installed, withItemAt: app)
         try reopen(installed)
         // Quitting skips the usual cleanup.
-        try? FileManager.default.removeItem(at: folder)
+        Unpack.remove(folder)
         quit()
     }
 }
