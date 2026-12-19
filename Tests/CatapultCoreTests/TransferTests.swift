@@ -28,7 +28,7 @@ private final class Answers: @unchecked Sendable {
 }
 
 /// Two complete Macs on localhost, each with its own key, folder and pairing.
-private final class Mac: @unchecked Sendable {
+final class Mac: @unchecked Sendable {
     let root: URL, inboxFolder: URL, store: DeviceStore, node: Node
     var events: AsyncStream<TransferEvent>.Iterator
     private let answers = Answers()
@@ -99,7 +99,7 @@ private final class Mac: @unchecked Sendable {
     }
 }
 
-private func introduce(_ a: Mac, _ b: Mac) throws {
+func introduce(_ a: Mac, _ b: Mac) throws {
     try a.store.pair(Device(name: "B", key: b.store.key.publicKey.rawRepresentation))
     try b.store.pair(Device(name: "A", key: a.store.key.publicKey.rawRepresentation))
 }
@@ -108,6 +108,13 @@ private func random(_ count: Int) -> Data {
     var data = Data(count: count)
     data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, count) }
     return data
+}
+
+/// Connects as `mac` and leaves the rest to the test.
+func greet(_ mac: Mac, port: UInt16) async throws -> (wire: Wire, channel: SecureChannel) {
+    let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
+    try await wire.open()
+    return (wire, try await Handshake(store: mac.store, name: "A").greet(wire, isSender: true).channel)
 }
 
 /// A large file made of random data, with its hash.
@@ -349,12 +356,6 @@ final class Relay: Sendable {
         #expect(await b.end() == .failure(.interrupted))
     }
 
-    private func greet(_ mac: Mac, port: UInt16) async throws -> (wire: Wire, channel: SecureChannel) {
-        let wire = Wire(NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp))
-        try await wire.open()
-        return (wire, try await Handshake(store: mac.store, name: "A").greet(wire, isSender: true).channel)
-    }
-
     /// Hanging up at any moment is a try like a wrong PIN: after three, pairing is paused.
     @Test(arguments: ["unanswered", "PIN shown", "one guess"]) func brokenOffTriesCount(moment: String) async throws {
         let b = try Mac("B")
@@ -592,6 +593,47 @@ final class Relay: Sendable {
         #expect(try FileManager.default.contentsOfDirectory(atPath: b.root.path).sorted() == before)
     }
 
+    @Test func saysWhenFilesCannotBeWritten() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        try introduce(a, b)
+        let port = try await b.node.startLocal()
+        chmod(b.inboxFolder.path, 0o500)
+        defer { chmod(b.inboxFolder.path, 0o700) }
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: port))
+        guard case .failure(.refused) = await a.end(), case .failure(.file) = await b.end() else {
+            Issue.record("Both must learn about it.")
+            return
+        }
+        #expect(b.inboxNames.isEmpty)
+    }
+
+    /// A Mac with another version of the protocol gets nothing, not even a name.
+    @Test func noticesAnotherProtocolVersion() async throws {
+        let a = try Mac("A"), b = try Mac("B")
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+        let (answers, output) = AsyncStream<Data?>.makeStream()
+        listener.newConnectionHandler = { connection in
+            _ = Task {
+                let wire = Wire(connection)
+                defer { wire.close(); output.finish() }
+                try await wire.open()
+                _ = try await wire.read(5 + 32)
+                try await wire.write(Data("CTPT".utf8) + [2] + Data(repeating: 9, count: 32))
+                output.yield(try? await wire.read(1))
+            }
+        }
+        let (states, state) = AsyncStream<NWListener.State>.makeStream()
+        listener.stateUpdateHandler = { state.yield($0) }
+        listener.start(queue: Wire.queue)
+        for await state in states { if case .ready = state { break } }
+        await a.node.send([try a.file("x.txt", Data("x".utf8))], to: b.peer(port: try #require(listener.port).rawValue))
+        #expect(await a.end() == .failure(.incompatible))
+        for await more in answers { #expect(more == nil, "Something was sent to it.") }
+    }
+
     @Test func givesUpWhenNobodyAnswers() async throws {
         let a = try Mac("A"), b = try Mac("B")
         await a.node.send([try a.file("x", Data("x".utf8))], to: b.peer(port: 1))
@@ -660,6 +702,28 @@ final class Relay: Sendable {
         try store.forget(Device.id(of: friend))
         #expect(throws: CatapultError.insecure) { try store.rename(Device(name: "New", key: friend)) }
         #expect(store.paired.isEmpty)
+    }
+
+    /// As version 0.1.0 wrote it. Macs stay paired after an update.
+    @Test func readsTheListOfEarlierVersions() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "catapult-store-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let key = Data(0..<32)
+        try Data(#"[{"name":"Mac mini","key":"\#(key.base64EncodedString())"}]"#.utf8).write(to: folder.appending(path: "paired.json"))
+        #expect(try DeviceStore(folder: folder, key: .init()).paired == [Device(name: "Mac mini", key: key)])
+    }
+
+    /// As with a full disk: the list that was there stays whole.
+    @Test func keepsTheListWhenItCannotBeSaved() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "catapult-store-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try DeviceStore(folder: folder, key: .init()), first = Device(name: "A", key: Data(count: 32))
+        try store.pair(first)
+        chmod(folder.path, 0o500)
+        defer { chmod(folder.path, 0o700) }
+        #expect(throws: (any Error).self) { try store.pair(Device(name: "B", key: Data(repeating: 1, count: 32))) }
+        #expect(try DeviceStore(folder: folder, key: store.key).paired == [first])
     }
 
     @Test func startsWithADamagedList() throws {
