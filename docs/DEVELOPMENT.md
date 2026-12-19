@@ -5,7 +5,7 @@ You need Xcode and `brew install xcodegen`.
 | Command | What it does |
 | --- | --- |
 | `scripts/build.sh --local` | Builds Catapult without a developer account. |
-| `scripts/build.sh --test` | Runs the tests: two complete Macs on localhost. |
+| `scripts/build.sh --test` | Runs the tests: two complete Macs on localhost, also with random data. `TEST_RUNNER_CATAPULT_SEED=123` in front repeats a run. |
 | `scripts/build.sh --screenshots` | Draws the window and the logo into `docs`, without opening the app. |
 | `scripts/build.sh --install` | Builds a signed copy and puts it in Applications. |
 | `scripts/build.sh --release` | Makes `build/Catapult.zip`, signed and notarized, for any Mac. Everything must be committed first. |
@@ -16,6 +16,60 @@ The last two need `Config/Local.xcconfig`:
 DEVELOPMENT_TEAM = ABCDE12345
 CATAPULT_UPDATE_REPOSITORY = your-name/your-repo
 ```
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph app["Catapult, one process"]
+        Window["Window and menu bar icon<br>PanelView, CatapultApp"] --> Model["AppModel"]
+        Model --> Node["Node<br>finds, sends, receives"]
+        Model --> Updater["Updater"]
+        Node --> Store["DeviceStore, MacKey"]
+        Node --> Inbox["Inbox"]
+        Node --> Outbox["Outbox"]
+    end
+    Other["Another Mac"] <-->|"encrypted, local network"| Node
+    GitHub["GitHub releases"] -->|HTTPS| Updater
+    Store --- Disk[("Keychain, paired.json")]
+    Inbox --> Folder[("Folder for received files")]
+```
+
+**Parts.** `Sources/Catapult` is the app: the window, the menu bar icon, the shortcut, Auto-launch and the updater. `Sources/CatapultCore` is everything that can be tested without it: the protocol, pairing, transfers and stored data. The app knows the core; the core knows nothing of the app.
+
+**Processes.** One, with the rights of the user who opened it: no helper, no administrator rights, no App Sandbox. macOS starts it at login if Auto-launch is on. During an update `ditto` unpacks the download, and a short `/bin/sh` script opens the new copy after the old one has ended. If Catapult crashes, nothing restarts it; what was half received is removed at the next start.
+
+**From start to end.** Quit a copy with the former identifier → take over its data → read the key and the paired Macs → listen and look for other Macs → a minute later, look for an update. Quitting ends all transfers.
+
+**Data.** Each has one owner. Only `FormerName` also writes the list and the choices, once, before their owners read them.
+
+| What | Where | Owner |
+| --- | --- | --- |
+| This Mac's private key | Login keychain, `co.superdone.catapult` | `MacKey` |
+| Names and public keys of paired Macs, JSON | `~/Library/Application Support/co.superdone.catapult/paired.json`, mode 600 in a folder with mode 700 | `DeviceStore` |
+| Choices: Auto-update, shortcut, folder | `UserDefaults` | `AppModel` |
+| Received files | `~/Catapult` or the chosen folder, at first in a hidden `.catapult-…` folder there | `Inbox` |
+| A downloaded update | The temporary folder, until it is installed | `Updater` |
+
+**Network.** Other Macs on the local network (TCP, found with Bonjour), and over HTTPS `api.github.com` and the download it names. Nothing else.
+
+**Trust.** What comes from outside, and the file that checks it:
+
+| From | Checked by |
+| --- | --- |
+| Anyone on the network, before they show who they are | `Handshake`, `Wire`; `Node` limits how many connections wait |
+| Someone who wants to pair | The person at this Mac, then `PINExchange`; `Node` limits the tries |
+| A paired Mac: sizes, paths, links, names, reasons | `Inbox`, `Entry`, `Handshake.shown` |
+| GitHub's answer | `Release` |
+| The downloaded app | `Updater`: signature, team, notarization, identifier and version |
+
+**Decisions that are hard to undo.**
+
+- *Own protocol, version 1, instead of TLS.* Macs know each other by key, without certificates or a server. The version is the fifth byte of every connection; a sending Mac that gets another one asks to update Catapult on both Macs.
+- *CPace with a short PIN instead of comparing long codes.* Four digits are quick to type, and the PIN cannot be worked out from what was sent.
+- *The login keychain instead of the data protection keychain.* The latter needs a build signed with a developer account, and `--local` builds have none.
+- *No App Sandbox.* Catapult replaces itself when it updates, which a sandboxed app may not do.
+- *No libraries:* only what comes with macOS.
 
 ## How it works
 
