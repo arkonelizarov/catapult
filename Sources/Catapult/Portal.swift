@@ -27,6 +27,9 @@ import CoreGraphics
     private let queue: MTLCommandQueue
     private let pipeline: MTLComputePipelineState
     private var buffer: MTLBuffer?
+    /// A picture takes less than a millisecond. When the graphics processor hangs, the window must not wait for it.
+    private static let patience = DispatchTimeInterval.milliseconds(100), maxFailures = 5
+    private var failures = 0
 
     private init(_ parts: Parts) { (queue, pipeline) = (parts.queue, parts.pipeline) }
 
@@ -53,9 +56,18 @@ import CoreGraphics
         encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: side, height: pipeline.maxTotalThreadsPerThreadgroup / side, depth: 1))
         encoder.endEncoding()
+        let done = DispatchSemaphore(value: 0)
+        commands.addCompletedHandler { @Sendable _ in done.signal() }
         commands.commit()
-        commands.waitUntilCompleted()
-        guard commands.status == .completed, let data = CGDataProvider(data: Data(bytes: buffer.contents(), count: length) as CFData) else { return nil }
+        guard done.wait(timeout: .now() + Self.patience) == .success, commands.status == .completed else {
+            // It may still be writing into this buffer. After a few tries the plain ring takes over.
+            self.buffer = nil
+            failures += 1
+            if failures == Self.maxFailures { Self.state = .unavailable }
+            return nil
+        }
+        failures = 0
+        guard let data = CGDataProvider(data: Data(bytes: buffer.contents(), count: length) as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row,
                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                        provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)

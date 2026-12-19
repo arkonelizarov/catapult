@@ -51,9 +51,9 @@ struct Row: Identifiable, Equatable {
         case .waiting: caption = "Click Show PIN on that Mac"
         case .moving:
             // Several at once count as one.
-            let total = active.reduce(0) { $0 + $1.total }, moved = active.reduce(0) { $0 + $1.moved }
-            progress = total > 0 ? Double(moved) / Double(total) : 1
-            caption = "\(last.isIncoming ? "Receiving" : "Sending") \(last.title) · \(Int((progress ?? 0) * 100))%"
+            let portion = portion(of: active.map { ($0.moved, $0.total) })
+            progress = portion
+            caption = "\(last.isIncoming ? "Receiving" : "Sending") \(last.title) · \(Int(portion * 100))%"
         case .done:
             caption = "\(last.isIncoming ? "Received" : "Sent") \(last.title)"
                 + (last.leftOut > 0 ? " without \(last.leftOut) link\(last.leftOut == 1 ? "" : "s")" : "")

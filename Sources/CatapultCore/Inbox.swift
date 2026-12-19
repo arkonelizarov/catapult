@@ -16,10 +16,11 @@ struct Inbox: Sendable {
         defer { try? FileManager.default.removeItem(at: staging) }
         do {
             guard begin.bytes >= 0, begin.files >= 0 else { throw CatapultError.badData }
+            // Only a delivery that fits is announced.
+            if let free = freeSpace(folder), free < begin.bytes { throw CatapultError.noSpace }
             began(begin)
             let urls = try await local {
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-                if let free = freeSpace(folder), free < begin.bytes { throw CatapultError.noSpace }
                 try await channel.send(.reply, json: Reply(problem: nil))
                 return try await unpack(channel, into: staging, limit: begin.bytes, progress: progress)
             }

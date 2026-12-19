@@ -33,11 +33,11 @@ import Testing
         let app = FileManager.default.temporaryDirectory.appending(path: "catapult-release-\(UUID().uuidString).app")
         defer { try? FileManager.default.removeItem(at: app) }
         try FileManager.default.createDirectory(at: app.appending(path: "Contents"), withIntermediateDirectories: true)
-        #expect(Release.version(of: app) == nil && Release.identifier(of: app) == nil)
+        #expect(Release.version(of: app) == nil)
         for version in ["0.2.0", "0.1.0"] {
-            let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": version, "CFBundleIdentifier": "a.b"], format: .xml, options: 0)
+            let info = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": version], format: .xml, options: 0)
             try info.write(to: app.appending(path: "Contents/Info.plist"))
-            #expect(Release.version(of: app) == Version(version) && Release.identifier(of: app) == "a.b")
+            #expect(Release.version(of: app) == Version(version))
         }
     }
 

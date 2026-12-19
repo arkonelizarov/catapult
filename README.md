@@ -32,7 +32,7 @@ Catapult is a free, open-source Mac app that sends files and folders between you
 
 To choose other keys, click the keyboard icon. Files arrive in the Catapult folder in your home folder. Right-click the folder icon to choose another one. Catapult needs a Mac with Apple silicon and macOS 14 or later.
 
-To remove Catapult, turn off Auto-launch, quit, and move it to the Trash. Your received files stay, and so do the list of paired Macs in `~/Library/Application Support/Catapult` and its key in Keychain Access.
+To remove Catapult, turn off Auto-launch, quit, and move it to the Trash. Your received files stay, and so do the list of paired Macs in `~/Library/Application Support/co.superdone.catapult` and its key in Keychain Access.
 
 ## Questions
 

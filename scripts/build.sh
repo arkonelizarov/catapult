@@ -43,7 +43,11 @@ if [[ ${1:-} == --release ]]; then
 	echo "Uploaded. Waiting for Apple's check…"
 	for _ in $(seq 1 60); do
 		if xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath build/release.noindex/app >/dev/null 2>&1; then
-			ditto -c -k --keepParent build/release.noindex/app/Catapult.app build/Catapult.zip
+			# Without resource forks: other unzip tools would turn them into extra files that break the signature.
+			ditto -c -k --norsrc --keepParent build/release.noindex/app/Catapult.app build/Catapult.zip
+			unzip -q build/Catapult.zip -d build/release.noindex/unzipped
+			codesign --verify --deep --strict build/release.noindex/unzipped/Catapult.app ||
+				{ rm build/Catapult.zip; echo "The signature does not survive unzip." >&2; exit 1; }
 			echo "Ready: build/Catapult.zip"
 			exit 0
 		fi

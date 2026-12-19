@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Security
 
 /// A Mac, known by its permanent public key.
 public struct Device: Codable, Hashable, Sendable {
@@ -22,12 +21,16 @@ public final class DeviceStore: @unchecked Sendable {
     private var devices: [Device] = []
     let key: Curve25519.Signing.PrivateKey
 
-    public convenience init(folder: URL, keychainService: String) throws {
-        try self.init(folder: folder, key: Self.keychainKey(service: keychainService))
+    /// The key was made just now, so other Macs do not know this one.
+    public let hasNewKey: Bool
+
+    public convenience init(folder: URL, keychainService: String, replacesUnreadableKey: Bool = false) throws {
+        let (key, isNew) = try MacKey.load(service: keychainService, replacesUnreadable: replacesUnreadableKey)
+        try self.init(folder: folder, key: key, hasNewKey: isNew)
     }
 
-    init(folder: URL, key: Curve25519.Signing.PrivateKey) throws {
-        self.key = key
+    init(folder: URL, key: Curve25519.Signing.PrivateKey, hasNewKey: Bool = false) throws {
+        (self.key, self.hasNewKey) = (key, hasNewKey)
         file = folder.appending(path: "paired.json")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard FileManager.default.fileExists(atPath: file.path) else { return }
@@ -38,19 +41,6 @@ public final class DeviceStore: @unchecked Sendable {
             try? FileManager.default.removeItem(at: aside)   // an older one, if any
             try FileManager.default.moveItem(at: file, to: aside)
         }
-    }
-
-    private static func keychainKey(service: String) throws -> Curve25519.Signing.PrivateKey {
-        let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "This Mac"]
-        var found: CFTypeRef?
-        let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
-        if status == errSecSuccess, let data = found as? Data { return try .init(rawRepresentation: data) }
-        // Only a missing key is replaced: a new one means pairing every Mac again.
-        guard status == errSecItemNotFound else { throw CatapultError.file("Catapult could not read its key from the Keychain.") }
-        let key = Curve25519.Signing.PrivateKey()
-        let new = item.merging([kSecValueData: key.rawRepresentation, kSecAttrLabel: service]) { $1 }
-        guard SecItemAdd(new as CFDictionary, nil) == errSecSuccess else { throw CatapultError.file("Catapult could not save its key in the Keychain.") }
-        return key
     }
 
     public var id: String { Device.id(of: key.publicKey.rawRepresentation) }

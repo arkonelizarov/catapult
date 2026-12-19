@@ -72,6 +72,8 @@ MainActor.assumeIsolated {
         shoot(AppModel([air], pairRequest: PairRequest(name: "Mac mini")), dark: true),
         shoot(AppModel([transfer(.moving, 62)]), dark: true), shoot(AppModel(Array(many.prefix(3)))),
         shoot(off()), shoot(off(), dark: true),
+        shoot(AppModel([air], message: "Turn on Auto-launch to receive files after a restart. Pair your Macs again: this Mac has a new key. "
+                + "If macOS asks, allow the local network again, so that Catapult finds your Macs.")),
     ]
     precondition(Set(shots.map(\.size.height)).count == 1, "The window must not change its size.")
     let columns = 4, lines = (shots.count + 3) / 4, cell = shots[0].size

@@ -94,7 +94,13 @@ struct Handshake {
 
     /// Names come from the other Mac: one short line, no control characters.
     static func clean(_ name: String) -> String {
-        let line = String(String.UnicodeScalarView(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }).prefix(60))
+        let line = shown(name, limit: 60)
         return line.isEmpty ? "Mac" : line
+    }
+
+    /// Text from another Mac, made safe to show: no control characters, no new lines, and not longer than `limit`.
+    static func shown(_ text: String, limit: Int) -> String {
+        let unwanted = CharacterSet.controlCharacters.union(.newlines)
+        return String(String.UnicodeScalarView(text.unicodeScalars.lazy.filter { !unwanted.contains($0) }.prefix(limit)))
     }
 }

@@ -493,6 +493,36 @@ final class Relay: Sendable {
         #expect(b.inboxNames.isEmpty)
     }
 
+    /// A size that cannot be true is refused before the window hears of it.
+    @Test func doesNotAnnounceWhatDoesNotFit() async throws {
+        let a = try Mac("A"), b = try Mac("B", freeSpace: 10)
+        try introduce(a, b)
+        let (wire, channel) = try await greet(a, port: try await b.node.startLocal())
+        try await channel.send(.begin, json: Begin(title: "x", files: 1, bytes: .max))
+        #expect(try await channel.receive(.reply, as: Reply.self).problem == CatapultError.noSpace.localizedDescription)
+        wire.close()
+        var isAnnounced = false
+        while let event = await b.events.next() {
+            if case .started = event.step { isAnnounced = true }
+            if case .failed(let error) = event.step { #expect(error == .noSpace); break }
+        }
+        #expect(!isAnnounced)
+    }
+
+    @Test func showsOnlyPlainShortReasons() throws {
+        try Reply(problem: nil).check()
+        #expect(throws: CatapultError.refused("No[2Jroom")) { try Reply(problem: "No\u{1B}[2J\n\u{202E}\u{2028}room").check() }
+        #expect(throws: CatapultError.refused(String(repeating: "x", count: 200))) { try Reply(problem: String(repeating: "x", count: 5000)).check() }
+        #expect(throws: CatapultError.declined) { try Reply(problem: "\n").check() }
+    }
+
+    @Test func addsUpSizesOfAnyKind() {
+        #expect(portion(of: [(1, 4), (2, 4)]) == 0.375)
+        #expect(portion(of: [(.max, .max), (0, .max)]) == 0.5)
+        #expect(portion(of: [(0, 0)]) == 1 && portion(of: []) == 1)
+        #expect(portion(of: [(5, 4)]) == 1)
+    }
+
     @Test func sameNamesBothArrive() async throws {
         let a = try Mac("A"), b = try Mac("B")
         try introduce(a, b)

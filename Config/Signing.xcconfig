@@ -1,7 +1,5 @@
 // Put your own values into Config/Local.xcconfig (not in git):
 //   DEVELOPMENT_TEAM = ABCDE12345
-//   CATAPULT_BUNDLE_ID = com.example.catapult
-CATAPULT_BUNDLE_ID = com.example.catapult
 // GitHub repository to install updates from; empty turns updates off.
 CATAPULT_UPDATE_REPOSITORY =
 #include? "Local.xcconfig"

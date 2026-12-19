@@ -183,9 +183,7 @@ public actor Node {
             if greeting.needsPIN {
                 // The person at the other Mac answers first.
                 report(.waiting)
-                if let problem = try await withTimeout(.seconds(180), { try await greeting.channel.receive(.reply, as: Reply.self) }).problem {
-                    throw CatapultError.refused(problem)
-                }
+                try await withTimeout(.seconds(180)) { try await greeting.channel.receive(.reply, as: Reply.self) }.check()
                 try await handshake.enterPIN(greeting, ask: askPIN)
                 report(.paired)
             } else { try store.rename(greeting.peer) }
