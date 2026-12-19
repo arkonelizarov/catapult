@@ -3,23 +3,43 @@ import Testing
 @testable import CatapultCore
 
 @Suite(.timeLimit(.minutes(1))) struct ReleaseTests {
-    private func release(tag: String = "v0.2.0", name: String = "Catapult.zip", size: Int = 900_000,
-                         url: String = "https://github.com/a/b/Catapult.zip") throws -> Release {
-        try Release(json: Data(#"{"tag_name":"\#(tag)","assets":[{"name":"\#(name)","size":\#(size),"browser_download_url":"\#(url)"}]}"#.utf8))
+    @Test func readsTheNewestRelease() throws {
+        let release = try Release(location: "https://github.com/a/b/releases/tag/v0.2.10", repository: "a/b")
+        #expect(release.version == Version("0.2.10"))
+        #expect(release.zip.absoluteString == "https://github.com/a/b/releases/download/v0.2.10/Catapult.zip")
+        #expect(try Release.latest(of: "a/b").absoluteString == "https://github.com/a/b/releases/latest")
     }
 
-    @Test func readsARelease() throws {
-        let good = try release()
-        #expect(good.version == Version("0.2.0") && good.size == 900_000)
+    @Test(arguments: ["", "https://github.com/a/b/releases", "/a/b/releases/tag/v0.2.0", "http://github.com/a/b/releases/tag/v0.2.0",
+                      "https://example.com/a/b/releases/tag/v0.2.0", "https://github.com.example.com/a/b/releases/tag/v0.2.0",
+                      "https://github.com@example.com/a/b/releases/tag/v0.2.0", "https://github.com:444/a/b/releases/tag/v0.2.0",
+                      "https://github.com/c/b/releases/tag/v0.2.0", "https://github.com/a/c/releases/tag/v0.2.0",
+                      "https://github.com/a/b/releases/tag/v0.2.0/", "https://github.com/a/b/releases/tag/v0.2.0/more",
+                      "https://github.com/a/b/releases/tag/v0.2.0?x", "https://github.com/a/b/releases/tag/v0.2.0#x",
+                      "https://github.com/a/b/releases/tag/v0.2.0 ", "https://github.com/a/b/releases/tag/0.2.0",
+                      "https://github.com/a/b/releases/tag/vv0.2.0", "https://github.com/a/b/releases/tag/v", "https://github.com/a/b/releases/tag/vlatest",
+                      "https://github.com/a/b/releases/tag/v0.02.0", "https://github.com/a/b/releases/tag/v0.+2.0", "https://github.com/a/b/releases/tag/v0.2.0-beta",
+                      "https://github.com/a/b/releases/tag/v../../../c"])
+    func refusesAnotherAddress(_ location: String) {
+        #expect(throws: CatapultError.self) { try Release(location: location, repository: "a/b") }
     }
 
-    @Test func refusesWhatIsNotCatapult() {
-        #expect(throws: CatapultError.self) { try release(tag: "latest") }
-        #expect(throws: CatapultError.self) { try release(name: "Other.zip") }
-        #expect(throws: CatapultError.self) { try release(url: "http://github.com/a/b/Catapult.zip") }
-        #expect(throws: CatapultError.self) { try release(size: 0) }
-        #expect(throws: CatapultError.self) { try release(size: Release.maxSize + 1) }
-        #expect(throws: (any Error).self) { try Release(json: Data("<html>".utf8)) }
+    @Test func needsTheSizeOfTheDownload() throws {
+        #expect(try Release.size("1") == 1 && Release.size("\(Release.maxSize)") == Release.maxSize)
+        for wrong in [nil, "", "0", "-1", "many", "1.5", "\(Release.maxSize + 1)", "99999999999999999999"] {
+            #expect(throws: CatapultError.self) { try Release.size(wrong) }
+        }
+    }
+
+    @Test func followsOnlyHTTPS() async throws {
+        let from = try #require(URL(string: "https://github.com/a")), task = URLSession.shared.dataTask(with: from)
+        let answer = try #require(HTTPURLResponse(url: from, statusCode: 302, httpVersion: nil, headerFields: nil))
+        func follows(_ to: String, _ redirects: Redirects) async throws -> Bool {
+            await redirects.urlSession(.shared, task: task, willPerformHTTPRedirection: answer, newRequest: URLRequest(url: try #require(URL(string: to)))) != nil
+        }
+        #expect(try await follows("https://example.com/a", Redirects(areFollowed: true)))
+        for wrong in ["http://github.com/a", "file:///a", "ftp://github.com/a"] { #expect(try await !follows(wrong, Redirects(areFollowed: true))) }
+        #expect(try await !follows("https://github.com/b", Redirects(areFollowed: false)))
     }
 
     @Test func comparesVersions() throws {

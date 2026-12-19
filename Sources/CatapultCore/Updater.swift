@@ -107,25 +107,31 @@ public final class Updater {
     }
 
     private func latestRelease() async throws -> Release {
-        var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!)
+        var request = URLRequest(url: try Release.latest(of: repository))
+        request.httpMethod = "HEAD"
         // Otherwise an answer up to a minute old may come from the cache.
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        return try Release(json: try await fetch(request, limit: 1_000_000))
+        let (bytes, response) = try await session.bytes(for: request, delegate: Redirects(areFollowed: false))
+        bytes.task.cancel()
+        guard let response = response as? HTTPURLResponse, response.statusCode == 302,
+              let location = response.value(forHTTPHeaderField: "Location") else { throw CatapultError.file("GitHub did not answer.") }
+        return try Release(location: location, repository: repository)
     }
 
-    nonisolated private func fetch(_ request: URLRequest, limit: Int) async throws -> Data {
-        let (bytes, response) = try await session.bytes(for: request)
+    nonisolated private func fetch(_ url: URL) async throws -> Data {
+        let (bytes, response) = try await session.bytes(for: URLRequest(url: url), delegate: Redirects(areFollowed: true))
         // Leaving early, for any reason, also ends the download.
         defer { bytes.task.cancel() }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CatapultError.file("GitHub did not answer.") }
-        return try await Data(bytes, limit: limit)
+        guard let response = response as? HTTPURLResponse, response.statusCode == 200 else { throw CatapultError.file("GitHub did not answer.") }
+        let size = try Release.size(response.value(forHTTPHeaderField: "Content-Length"))
+        let data = try await Data(bytes, limit: size)
+        guard data.count == size else { throw CatapultError.file("The download failed.") }
+        return data
     }
 
     /// Off the main thread, like `verify`: both take a while.
     nonisolated private func download(_ release: Release, to folder: URL) async throws -> URL {
-        let zip = try await fetch(URLRequest(url: release.zip), limit: release.size)
-        guard zip.count == release.size else { throw CatapultError.file("The download failed.") }
+        let zip = try await fetch(release.zip)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: "Catapult.zip"), unpacked = folder.appending(path: "unpacked")
         try zip.write(to: file)
@@ -151,5 +157,16 @@ public final class Updater {
         // Quitting skips the usual cleanup.
         Unpack.remove(folder)
         quit()
+    }
+}
+
+/// Follows an answer to another address only where that is wanted, and only over HTTPS.
+final class Redirects: NSObject, URLSessionTaskDelegate, Sendable {
+    private let areFollowed: Bool
+    init(areFollowed: Bool) { self.areFollowed = areFollowed }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        areFollowed && request.url?.scheme == "https" ? request : nil
     }
 }

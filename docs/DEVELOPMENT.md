@@ -51,7 +51,7 @@ flowchart LR
 | Received files | `~/Catapult` or the chosen folder, at first in a hidden `.catapult-…` folder there | `Inbox` |
 | A downloaded update | The temporary folder, until it is installed | `Updater` |
 
-**Network.** Other Macs on the local network (TCP, found with Bonjour). Macs that are close can also connect directly over Wi-Fi, without a common network. And over HTTPS `api.github.com` and the download it names. Nothing else.
+**Network.** Other Macs on the local network (TCP, found with Bonjour). Macs that are close can also connect directly over Wi-Fi, without a common network. And over HTTPS `github.com`, and the server it sends the download from. Nothing else. `api.github.com` is not used: it answers only 60 questions an hour for everyone behind the same address.
 
 **Trust.** What comes from outside, and the file that checks it:
 
@@ -60,7 +60,7 @@ flowchart LR
 | Anyone on the network, before they show who they are | `Handshake`, `Wire`; `Node` limits how many connections wait |
 | Someone who wants to pair | The person at this Mac, then `PINExchange`; `Node` limits the tries |
 | A paired Mac: sizes, paths, links, names, reasons | `Inbox`, `Entry`, `Handshake.shown` |
-| GitHub's answer | `Release` |
+| GitHub's answer | `Release`: the version, and how large the download may be; `Redirects`: only HTTPS. The address of the download is not taken from it |
 | The downloaded archive, before its signature can be checked | `Unpack`: size, time, and nothing but the app in it |
 | The downloaded app | `Signature`: team, notarization and identifier; `Updater`: version |
 

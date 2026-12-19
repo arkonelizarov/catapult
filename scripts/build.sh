@@ -63,7 +63,7 @@ if [[ ${1:-} == --release ]]; then
 			codesign --verify --deep --strict build/release.noindex/unzipped/Catapult.app ||
 				{ rm build/Catapult.zip; echo "The signature does not survive unzip." >&2; exit 1; }
 			# macOS may notice a new copy only after the end of this script, too late to forget it.
-			rm -r build/release.noindex/unzipped
+			rm -r build/release.noindex/{app,unzipped}
 			echo "Ready: build/Catapult.zip"
 			finished=1
 			exit

@@ -11,24 +11,37 @@ extension Data {
     }
 }
 
-/// The newest release, as GitHub describes it.
+/// The newest release. Taken from GitHub's website, because its API answers only 60 questions an hour for everyone
+/// behind the same address.
 struct Release: Equatable, Sendable {
     let version: Version
     let zip: URL
-    let size: Int
     /// Catapult is about 1 MB. Anything far larger is not Catapult.
     static let maxSize = 50_000_000
 
-    init(json: Data) throws {
-        struct Asset: Decodable { let name: String; let size: Int; let browser_download_url: URL }
-        struct Body: Decodable { let tag_name: String; let assets: [Asset] }
-        let body = try JSONDecoder().decode(Body.self, from: json)
-        guard let version = Version(body.tag_name), let asset = body.assets.first(where: { $0.name == "Catapult.zip" }),
-              asset.browser_download_url.scheme == "https" else { throw CatapultError.file("The release has no Catapult.zip.") }
-        guard (1...Self.maxSize).contains(asset.size) else { throw CatapultError.file("The download has a wrong size.") }
+    /// GitHub answers with a redirect to the newest release.
+    static func latest(of repository: String) throws -> URL { try url("\(repository)/releases/latest") }
+
+    /// Reads the version from where `latest` leads. The address of the download is never taken from an answer.
+    init(location: String, repository: String) throws {
+        let start = try Self.url("\(repository)/releases/tag/v").absoluteString
+        let text = String(location.dropFirst(start.count))
+        guard location.hasPrefix(start), let version = Version(text), version.description == text else {
+            throw CatapultError.file("GitHub named no release.")
+        }
         self.version = version
-        zip = asset.browser_download_url
-        size = asset.size
+        zip = try Self.url("\(repository)/releases/download/v\(text)/Catapult.zip")
+    }
+
+    /// The exact size of the download, which GitHub says before it begins.
+    static func size(_ text: String?) throws -> Int {
+        guard let size = text.flatMap({ Int($0) }), (1...maxSize).contains(size) else { throw CatapultError.file("The download has a wrong size.") }
+        return size
+    }
+
+    private static func url(_ path: String) throws -> URL {
+        guard let url = URL(string: "https://github.com/" + path) else { throw CatapultError.file("The address for updates is wrong.") }
+        return url
     }
 
     /// Read from the disk every time. `Bundle` remembers its first answer for a path.

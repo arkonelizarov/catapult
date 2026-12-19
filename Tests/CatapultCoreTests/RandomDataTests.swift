@@ -73,14 +73,13 @@ struct Dice: RandomNumberGenerator {
 
     @Test func answersFromGitHub() throws {
         var dice = Dice()
+        let start = "https://github.com/a/b/releases/tag/v", good = Data((start + "0.4.10").utf8)
         for _ in 0..<5000 {
-            let size = dice.pick([900_000, 900_000, 1, 0, -1, Release.maxSize, Release.maxSize + 1, .max, .min])
-            let scheme = dice.pick(["https", "https", "http", "file"])
-            let good = Data(#"{"tag_name":"v0.4.0","assets":[{"name":"Catapult.zip","size":\#(size),"browser_download_url":"\#(scheme)://github.com/a/b/Catapult.zip"}]}"#.utf8)
-            let json = dice.chance(10) ? dice.bytes(.random(in: 0...200, using: &dice)) : dice.chance(2) ? good : dice.damage(good)
-            guard let release = try? Release(json: json) else { continue }
-            #expect(release.zip.scheme == "https" && (1...Release.maxSize).contains(release.size), "seed \(dice.seed)")
+            let location = String(decoding: dice.chance(10) ? dice.bytes(.random(in: 0...200, using: &dice)) : dice.damage(good), as: UTF8.self)
+            guard let release = try? Release(location: location, repository: "a/b") else { continue }
+            #expect(location == start + release.version.description, "seed \(dice.seed)")
             #expect((1...4).contains(release.version.parts.count) && release.version.parts.allSatisfy { $0 >= 0 }, "seed \(dice.seed)")
+            #expect(release.zip.absoluteString == "https://github.com/a/b/releases/download/v\(release.version)/Catapult.zip", "seed \(dice.seed)")
         }
     }
 

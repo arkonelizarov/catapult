@@ -2,30 +2,37 @@ import Foundation
 import Testing
 @testable import CatapultCore
 
-/// GitHub, without the network.
+/// GitHub, without the network. It knows each address only with the right method.
 private final class FakeGitHub: URLProtocol {
-    enum Answer { case data(Data), status(Int), cutOff(Data), offline }
+    struct Answer {
+        var status = 200, headers: [String: String] = [:], data = Data()
+        var problem: URLError.Code?
+
+        static func zip(_ data: Data, size: Int? = nil) -> Answer { Answer(headers: ["Content-Length": "\(size ?? data.count)"], data: data) }
+        static func redirect(_ location: String) -> Answer { Answer(status: 302, headers: ["Location": location]) }
+        static func release(_ version: String) -> Answer { redirect("https://github.com/example/example/releases/tag/v" + version) }
+    }
+    static let latest = "HEAD https://github.com/example/example/releases/latest"
+    static func zip(_ version: String = "0.2.0") -> String { "GET https://github.com/example/example/releases/download/v\(version)/Catapult.zip" }
     nonisolated(unsafe) static var answers: [String: Answer] = [:]
+    nonisolated(unsafe) static var asked: [String] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        let url = request.url!
-        func send(_ data: Data, status: Int = 200) {
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
+        let url = request.url!, question = "\(request.httpMethod ?? "") \(url.absoluteString)"
+        Self.asked.append(question)
+        let answer = Self.answers[question] ?? Answer(problem: .notConnectedToInternet)
+        if answer.problem == nil || !answer.data.isEmpty {
+            let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: nil, headerFields: answer.headers)!
+            if answer.status == 302, let to = answer.headers["Location"].flatMap({ URL(string: $0) }) {
+                client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: to), redirectResponse: response)
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: answer.data)
         }
-        var problem: URLError.Code?
-        switch Self.answers[url.lastPathComponent] ?? .offline {
-        case .data(let data): send(data)
-        case .status(let status): send(Data(), status: status)
-        case .cutOff(let data):
-            send(data)
-            problem = .networkConnectionLost
-        case .offline: problem = .notConnectedToInternet
-        }
-        if let problem { client?.urlProtocol(self, didFailWithError: URLError(problem)) } else { client?.urlProtocolDidFinishLoading(self) }
+        if let problem = answer.problem { client?.urlProtocol(self, didFailWithError: URLError(problem)) } else { client?.urlProtocolDidFinishLoading(self) }
     }
 }
 
@@ -105,8 +112,9 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         return try Data(contentsOf: zip)
     }
 
-    private func release(_ version: String = "0.2.0", size: Int) -> FakeGitHub.Answer {
-        .data(Data(#"{"tag_name":"v\#(version)","assets":[{"name":"Catapult.zip","size":\#(size),"browser_download_url":"https://example.com/Catapult.zip"}]}"#.utf8))
+    /// A release with this archive.
+    private func release(_ zip: Data, version: String = "0.2.0") -> [String: FakeGitHub.Answer] {
+        [FakeGitHub.latest: .release(version), FakeGitHub.zip(version): .zip(zip)]
     }
 
     private func updater(team: String = "ABCDE12345", requirement: String = accepted, reopen: ((URL) throws -> Void)? = nil) -> Updater {
@@ -139,7 +147,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
 
     @Test func installsANewerRelease() async throws {
         let zip = try makeZip()
-        FakeGitHub.answers = ["latest": release(size: zip.count), "Catapult.zip": .data(zip)]
+        FakeGitHub.answers = release(zip)
         #expect(await notes(updater()) == ["Checking…", "Updating to 0.2.0…"])
         #expect(Release.version(of: installed) == Version("0.2.0"))
         try run("/usr/bin/codesign", "--verify", "--strict", installed.path)
@@ -148,28 +156,48 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         #expect(leftAtQuit == [], "Quitting skips the usual cleanup, and the archive must go too.")
     }
 
+    /// As GitHub does it: the download comes from another server.
+    @Test func followsTheDownloadToAnotherServer() async throws {
+        let zip = try makeZip(), elsewhere = "https://example.com/Catapult.zip"
+        FakeGitHub.asked = []
+        FakeGitHub.answers = [FakeGitHub.latest: .release("0.2.0"), FakeGitHub.zip(): .redirect(elsewhere), "GET " + elsewhere: .zip(zip)]
+        #expect(await notes(updater()) == ["Checking…", "Updating to 0.2.0…"])
+        #expect(Release.version(of: installed) == Version("0.2.0"))
+        #expect(FakeGitHub.asked == [FakeGitHub.latest, FakeGitHub.zip(), "GET " + elsewhere])
+    }
+
     @Test func loadsOnlyWhatIsNewer() async throws {
         for version in ["0.1.0", "0.0.9"] {
             let zip = try makeZip(version: version)
-            FakeGitHub.answers = ["latest": release(version, size: zip.count), "Catapult.zip": .data(zip)]
+            FakeGitHub.answers = release(zip, version: version)
             #expect(await notes(updater()) == ["Checking…", "Up to date · 0.1.0"])
             try expectUntouched("\(version)")
         }
     }
 
     @Test func aBadDownloadIsNotInstalled() async throws {
-        let zip = try makeZip(), newer = release(size: zip.count), text = Data("no zip".utf8)
-        func other(_ zip: Data) -> [String: FakeGitHub.Answer] { ["latest": release(size: zip.count), "Catapult.zip": .data(zip)] }
+        let zip = try makeZip()
+        func other(_ zip: Data) -> [String: FakeGitHub.Answer] { release(zip) }
+        func latest(_ answer: FakeGitHub.Answer) -> [String: FakeGitHub.Answer] { release(zip).merging([FakeGitHub.latest: answer]) { $1 } }
+        func answer(_ answer: FakeGitHub.Answer) -> [String: FakeGitHub.Answer] { release(zip).merging([FakeGitHub.zip(): answer]) { $1 } }
+        let address = "https://github.com/example/example/releases/tag/v0.2.0"
         let cases: [(String, [String: FakeGitHub.Answer], isFound: Bool)] = [
             ("offline", [:], false),
-            ("no answer", ["latest": .status(403)], false),
-            ("not a release", ["latest": .data(Data("<html>".utf8))], false),
-            ("offline during the download", ["latest": newer], true),
-            ("no such file", ["latest": newer, "Catapult.zip": .status(404)], true),
-            ("cut off", ["latest": newer, "Catapult.zip": .cutOff(zip.prefix(200))], true),
-            ("too short", ["latest": newer, "Catapult.zip": .data(zip.dropLast())], true),
-            ("longer than promised", ["latest": newer, "Catapult.zip": .data(zip + [0])], true),
-            ("not a zip", other(text), true),
+            ("too many questions", latest(.init(status: 429)), false),
+            ("a page instead of a redirect", latest(.init(headers: ["Location": address])), false),
+            ("another kind of redirect", latest(.init(status: 301, headers: ["Location": address])), false),
+            ("a redirect to nowhere", latest(.init(status: 302)), false),
+            ("another repository", latest(.redirect("https://github.com/example/other/releases/tag/v0.2.0")), false),
+            ("no release yet", latest(.redirect("https://github.com/example/example/releases")), false),
+            ("offline during the download", [FakeGitHub.latest: .release("0.2.0")], true),
+            ("no such file", answer(.init(status: 404, headers: ["Content-Length": "\(zip.count)"], data: zip)), true),
+            ("no size", answer(.init(data: zip)), true),
+            ("too large", answer(.zip(zip, size: Release.maxSize + 1)), true),
+            ("sent on without encryption", answer(.redirect("http://example.com/Catapult.zip")).merging(["GET http://example.com/Catapult.zip": .zip(zip)]) { $1 }, true),
+            ("cut off", answer(.init(headers: ["Content-Length": "\(zip.count)"], data: zip.prefix(200), problem: .networkConnectionLost)), true),
+            ("too short", answer(.zip(zip.dropLast(), size: zip.count)), true),
+            ("longer than promised", answer(.zip(zip + [0], size: zip.count)), true),
+            ("not a zip", other(Data("no zip".utf8)), true),
             ("another version inside", other(try makeZip(version: "0.3.0")), true),
             ("an older version inside", other(try makeZip(version: "0.0.9")), true),
             ("another identifier", other(try makeZip(identifier: "com.example.other")), true),
@@ -196,7 +224,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
     /// The same download that the other tests install, with the real requirement.
     @Test func needsTheDevelopersSignature() async throws {
         let zip = try makeZip()
-        FakeGitHub.answers = ["latest": release(size: zip.count), "Catapult.zip": .data(zip)]
+        FakeGitHub.answers = release(zip)
         let requirement = Signature.requirement(identifier: "com.example.catapult", team: "ABCDE12345")
         #expect(await notes(updater(requirement: requirement)) == ["Checking…", "Updating to 0.2.0…", "Could not update"])
         try expectUntouched("signed by nobody")
@@ -219,7 +247,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
 
     @Test func turningItOffWhileItWaitsKeepsTheOldCopy() async throws {
         let zip = try makeZip()
-        FakeGitHub.answers = ["latest": release(size: zip.count), "Catapult.zip": .data(zip)]
+        FakeGitHub.answers = release(zip)
         isUnused = false
         let updater = updater()
         updater.allow(isEnabled: { [unowned self] in isEnabled }, canRestart: { [unowned self] in isEnabled = false; return isUnused })
@@ -231,7 +259,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
         let applications = installed.deletingLastPathComponent().path
         chmod(applications, 0o555)
         defer { chmod(applications, 0o755) }
-        FakeGitHub.answers = ["latest": release(size: 10)]
+        FakeGitHub.answers = release(Data(count: 10))
         #expect(await notes(updater()) == ["Checking…", "Move Catapult to Applications to update"])
         try expectUntouched("read-only")
     }
@@ -239,7 +267,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
     /// The folder can no longer be written to when the swap begins.
     @Test func aFailedSwapKeepsTheOldCopy() async throws {
         let zip = try makeZip(), applications = installed.deletingLastPathComponent().path
-        FakeGitHub.answers = ["latest": release(size: zip.count), "Catapult.zip": .data(zip)]
+        FakeGitHub.answers = release(zip)
         let updater = updater()
         updater.allow(isEnabled: { true }, canRestart: { chmod(applications, 0o555); return true })
         defer { chmod(applications, 0o755) }
@@ -250,7 +278,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
     /// The new copy is in place, and the one that runs goes on until it is opened again.
     @Test func doesNotQuitIfTheNewCopyCannotBeOpened() async throws {
         let zip = try makeZip()
-        FakeGitHub.answers = ["latest": release(size: zip.count), "Catapult.zip": .data(zip)]
+        FakeGitHub.answers = release(zip)
         #expect(await notes(updater(reopen: { _ in throw CatapultError.file("No shell") })) == ["Checking…", "Updating to 0.2.0…", "Could not update"])
         #expect(quits == 0)
         try run("/usr/bin/codesign", "--verify", "--strict", installed.path)
