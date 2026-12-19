@@ -43,6 +43,7 @@ final class AppModel: ObservableObject {
         didSet {
             lastUsed = .now
             readLoginItem()
+            if isWindowOpen, isOnReadOnlyVolume, message == nil, problem == nil { message = "Move Catapult to Applications." }
             if !isWindowOpen { isRecording = false }
         }
     }
@@ -52,6 +53,7 @@ final class AppModel: ObservableObject {
     /// Files are held over a Mac.
     var isHolding = false { didSet { touch() } }
     private let loginItem = MainAppLogin()
+    private let isOnReadOnlyVolume = AutoLaunch.isOnReadOnlyVolume(Bundle.main.bundleURL)
 
     /// Opens and closes the window from any app; nil when turned off.
     @Published private(set) var shortcut: Shortcut?
@@ -80,7 +82,7 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
-        switch AutoLaunch.atStart(UserDefaults.standard, former: former) {
+        switch AutoLaunch.atStart(UserDefaults.standard, former: former, isOnReadOnlyVolume: isOnReadOnlyVolume) {
         case .turnOn: updateLoginItem()
         case .leave: readLoginItem()
         case .leaveAndTell:
@@ -129,6 +131,8 @@ final class AppModel: ObservableObject {
     private func leaveFormerName() {
         guard former.isDue else { return }
         tellOnce("If macOS asks, allow the local network again, so that Catapult finds your Macs.")
+        // Still needed then: the first start from Applications asks it about Auto-launch.
+        guard !isOnReadOnlyVolume else { return }
         former.finish {
             // What has been taken over must be on the disk first.
             guard UserDefaults.standard.synchronize() else { return }

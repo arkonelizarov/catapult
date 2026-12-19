@@ -139,11 +139,24 @@ public final class Updater {
         let file = folder.appending(path: "Catapult.zip"), unpacked = folder.appending(path: "unpacked")
         try zip.write(to: file)
         try await Unpack.zip(file, to: unpacked, maxSize: Release.maxSize)
-        guard try FileManager.default.contentsOfDirectory(atPath: unpacked.path) == ["Catapult.app"],
+        guard try Self.names(in: unpacked) == ["Catapult.app"],
               let app = Unpack.app(named: "Catapult.app", in: unpacked) else {
             throw CatapultError.file("The download is not a Catapult app.")
         }
         return app
+    }
+
+    /// Every name in a folder. Not `FileManager`: it does not tell about names that begin with "._".
+    nonisolated private static func names(in folder: URL) throws -> [String] {
+        guard let stream = opendir(folder.path) else { throw CatapultError.file("Could not read the download.") }
+        defer { closedir(stream) }
+        var names: [String] = []
+        while let entry = readdir(stream) {
+            names.append(withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) }
+            })
+        }
+        return names.filter { $0 != "." && $0 != ".." }
     }
 
     /// The right signature, and the version the release promised.

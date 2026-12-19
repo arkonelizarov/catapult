@@ -8,7 +8,7 @@ You need Xcode and `brew install xcodegen`.
 | `scripts/build.sh --test` | Runs the tests: two complete Macs on localhost, also with random data. `TEST_RUNNER_CATAPULT_SEED=123` in front repeats a run. |
 | `scripts/build.sh --screenshots` | Draws the window and the logo into `docs`, without opening the app. |
 | `scripts/build.sh --install` | Builds a signed copy and puts it in Applications. |
-| `scripts/build.sh --release` | Makes `build/Catapult.zip`, signed and notarized, for any Mac. Everything must be committed first. |
+| `scripts/build.sh --release` | Makes a signed and notarized app for any Mac, in two files: `build/Catapult.dmg` to download, and `build/Catapult.zip`, from which installed copies update. Both belong to every release under these names. Everything must be committed first. |
 
 The last two need `Config/Local.xcconfig`:
 
@@ -39,7 +39,7 @@ flowchart LR
 
 **Processes.** One, with the rights of the user who opened it: no helper, no administrator rights, no App Sandbox. macOS starts it at login if Auto-launch is on. During an update `ditto` unpacks the download, and a short `/bin/sh` script opens the new copy after the old one has ended. If Catapult crashes, nothing restarts it; what was half received is removed at the next start.
 
-**From start to end.** Quit any copy that was opened earlier → take over its data → read the key and the paired Macs → listen and look for other Macs → a minute later, look for an update. Quitting ends all transfers.
+**From start to end.** Quit any copy that was opened earlier, or this one if another was opened later → take over its data → read the key and the paired Macs → listen and look for other Macs → a minute later, look for an update. Quitting ends all transfers.
 
 **Data.** Each has one owner. Only `FormerName` also writes the list and the choices, once, before their owners read them.
 
@@ -87,8 +87,9 @@ The key, the list and the choices stay until the user removes them, also when Ca
 - **One key, one Mac.** Migration Assistant copies the key to a new Mac, and two Macs with one key could not see each other. So a key that was made for other hardware is replaced at the start. Versions before 1.0.0 did not write down the hardware; if two such Macs find each other, one of them takes a new key. That happens only once, because anyone on the network could claim to have the same key.
 - **Pairing.** Unless both Macs know each other's key, the receiving Mac first asks its user, and then shows a four-digit PIN made for that connection. CPace proves that both sides have the same PIN without giving it away: an impostor gets one guess per try, three tries per PIN. Every attempt that does not end in pairing counts, however it ends. After three in a row pairing pauses for a minute, then for twice as long each time, up to an hour.
 - **Receiving.** Files are written to a hidden folder next to their destination and moved into place when everything has arrived. Links are made last, so nothing can be written through them, and only if they stay inside the folder that was sent. Everything gets the quarantine mark, so Gatekeeper checks apps.
-- **Waiting.** A question about pairing ends after three minutes, or when the other Mac leaves. A transfer in which nothing has moved for ten minutes is given up.
+- **Waiting.** A question about pairing ends after three minutes, or when the other Mac leaves. A transfer in which nothing has moved for ten minutes is given up. A very large file that is still in iCloud may take longer than that to arrive on the Mac that sends it; then it has to be downloaded first.
 - **The shortcut.** Catapult asks macOS for the keys for itself alone, and looks through the shortcuts of macOS. An app that took the same keys without asking for them alone is not noticed: macOS does not tell.
 - **The portal.** `PortalMotion` in `CatapultCore` knows where everything is at each moment, `PortalView` draws it, and a small Metal shader in `Portal` draws the light. The shader is part of the source and is compiled on the Mac when the window first opens, so building needs no Metal toolchain. Nothing is drawn while nothing moves, in a closed window, or with Reduce Motion, which shows each state as a still picture.
 - **Updating.** Catapult asks GitHub for the latest release a minute after it starts and then every hour. A download replaces the app only if it is signed with the same team's Developer ID, notarized and newer. This is checked when it arrives and again right before the swap, which waits until no files are moving and the window is closed or has not been used for five minutes. The new copy opens without a window, and is opened again if macOS did not start it the first time.
+- **The disk image.** `scripts/dmg` makes it, the same for every Superdone app. Opened from there or from another read-only place, Catapult works, asks to be moved to Applications, and neither turns on Auto-launch nor updates itself. Its first start is the first one from an ordinary place.
 - **The former name.** Until 0.3.0 the bundle identifier was `com.arkonelizarov.catapult`. At the first start `FormerName` takes over the settings and the list of paired Macs, and removes the old ones once the new can be read. Versions 0.2.3 to 0.3.0 leave the key of the Mac where this version may read it, and remove their own login item. After an older version the key is new, so the Macs must be paired again, and Auto-launch stays off until it is turned on.

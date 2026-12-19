@@ -34,24 +34,57 @@ import Testing
     }
 }
 
-@Suite struct CopiesTests {
-    @Test func theLastOneStays() {
-        let first = Copies.Copy(process: 9, started: 1), second = Copies.Copy(process: 5, started: 2), twin = Copies.Copy(process: 6, started: 2), all = [first, second, twin]
-        #expect(Copies.toQuit(all, own: twin) == [9, 5])
-        #expect(Copies.toQuit(all, own: second) == [9])
-        #expect(Copies.toQuit(all, own: first) == [])
-        #expect(Copies.toQuit([getpid(), 1, -1]) == [], "Itself, another user's, and none")
+@Suite(.timeLimit(.minutes(1))) final class CopyTests {
+    private var processes: [Process] = []
+    deinit { processes.forEach { kill($0.processIdentifier, SIGKILL) } }
+
+    /// Comes back once the process has run `script`, so that it already ignores what it should.
+    private func start(_ script: String) throws -> Copy {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = ["-c", script + "; echo ready; while :; do /bin/sleep 0.1; done"]
+        process.standardOutput = output
+        try process.run()
+        processes.append(process)
+        #expect(output.fileHandleForReading.readData(ofLength: 5) == Data("ready".utf8))
+        return try #require(Copy(pid: process.processIdentifier))
     }
 
-    @Test func findsAnEarlierProcess() throws {
-        let own = try #require(Copies.copy(getpid()))
-        let child = Process()
-        child.executableURL = URL(filePath: "/bin/sleep")
-        child.arguments = ["30"]
-        try child.run()
-        defer { child.terminate() }
-        let later = try #require(Copies.copy(child.processIdentifier))
-        #expect(Copies.toQuit([own, later], own: later) == [getpid()] && Copies.toQuit([own, later], own: own) == [])
+    @Test func theCopyStartedLastStays() {
+        let first = Copy(pid: 900, started: 1), second = Copy(pid: 50, started: 2), third = Copy(pid: 60, started: 2)
+        #expect(first.toQuit(among: []) == [])
+        #expect(first.toQuit(among: [first]) == [], "macOS lists this copy too")
+        #expect(second.toQuit(among: [first, second]) == [first])
+        #expect(first.toQuit(among: [first, second]) == nil)
+        // Whatever they see of each other, in any order, exactly one stays.
+        let all = [first, second, third]
+        for copies in [all, all.reversed(), [second, third, first]] { #expect(copies.filter { $0.toQuit(among: copies) != nil } == [third]) }
+        #expect(third.toQuit(among: all) == [first, second])
+    }
+
+    @Test func readsWhenAProcessWasStarted() throws {
+        let first = try start(":"), second = try start(":")
+        #expect(second.toQuit(among: [first, second]) == [first] && first.toQuit(among: [first, second]) == nil)
+        #expect(first.isRunning)
+        #expect(!Copy(pid: first.pid, started: first.started - 1).isRunning, "Another process with the same number")
+        #expect(Copy(pid: 1) == nil, "Not of this person")
+    }
+
+    @Test func asksFirstAndForcesOnlyWhatStays() throws {
+        let polite = try start(":"), stubborn = try start("trap '' TERM")
+        var forced: [Copy] = []
+        #expect(Copy.quit([polite, stubborn], patience: .milliseconds(500), ask: { kill($0.pid, SIGTERM) }, force: {
+            forced.append($0)
+            kill($0.pid, SIGKILL)
+        }))
+        #expect(forced == [stubborn] && !polite.isRunning && !stubborn.isRunning)
+        #expect(Copy.quit([], ask: { _ in Issue.record("Nobody to ask") }, force: { _ in Issue.record("Nobody to force") }))
+    }
+
+    @Test func doesNotWaitForever() throws {
+        let copy = try start(":"), begin = ContinuousClock.now
+        #expect(!Copy.quit([copy], patience: .milliseconds(200), ask: { _ in }, force: { _ in }))
+        #expect(.now - begin < .seconds(10))
     }
 }
 

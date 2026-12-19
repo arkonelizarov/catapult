@@ -14,26 +14,11 @@ final class CatapultApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSDr
     private var keys: Any?
 
     static func main() {
-        // Before anything is taken over from it.
-        quitOtherCopies()
+        // Before anything is read that another copy may still write, or taken over from one with the former name.
+        OneCopy.keep([FormerName.identifier, Bundle.main.bundleIdentifier ?? ""])
         NSApplication.shared.delegate = shared
         NSApplication.shared.setActivationPolicy(.accessory)
         NSApplication.shared.run()
-    }
-
-    /// A copy in another folder, or with the former identifier, counts as another app, so macOS would let both run.
-    private static func quitOtherCopies() {
-        let own = Bundle.main.bundleIdentifier.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0) } ?? []
-        let earlier = Copies.toQuit(own.map(\.processIdentifier))
-        for app in NSRunningApplication.runningApplications(withBundleIdentifier: FormerName.identifier)
-            + own.filter({ earlier.contains($0.processIdentifier) }) {
-            app.terminate()
-            // Five seconds to end by itself, then one more after it was forced to.
-            for tenth in 0..<60 where kill(app.processIdentifier, 0) == 0 {
-                if tenth == 50 { app.forceTerminate() }
-                usleep(100_000)
-            }
-        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

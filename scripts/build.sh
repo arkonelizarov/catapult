@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds Catapult with Xcode. Needs XcodeGen, and Config/Local.xcconfig with your developer team for signed builds.
 # Usage: build.sh [--install] | build.sh --local | build.sh --test | build.sh --screenshots | build.sh --release [BUILD_SETTING=VALUE ...]
-# --local needs no developer account. --release signs with Developer ID, has Apple notarize the app and writes build/Catapult.zip.
+# --local needs no developer account. --release signs with Developer ID, has Apple notarize the app and writes build/Catapult.dmg, which people
+# download, and build/Catapult.zip, which installed copies update from.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -43,7 +44,7 @@ fi
 if [[ ${1:-} == --release ]]; then
 	[[ -z $(git status --porcelain) ]] || { echo "Commit your changes first: a release is built from a commit." >&2; exit 1; }
 	archive=build/release.noindex/Catapult.xcarchive
-	rm -rf build/release.noindex build/Catapult.zip
+	rm -rf build/release.noindex build/Catapult.{zip,dmg}
 	mkdir -p build/release.noindex
 	xcodebuild archive -quiet -project Catapult.xcodeproj -scheme Catapult -configuration Release \
 		-destination "generic/platform=macOS" -derivedDataPath build/xcode.noindex -archivePath "$archive" \
@@ -62,9 +63,12 @@ if [[ ${1:-} == --release ]]; then
 			unzip -q build/Catapult.zip -d build/release.noindex/unzipped
 			codesign --verify --deep --strict build/release.noindex/unzipped/Catapult.app ||
 				{ rm build/Catapult.zip; echo "The signature does not survive unzip." >&2; exit 1; }
+			# The same app in both.
+			diff -r build/release.noindex/app/Catapult.app build/release.noindex/unzipped/Catapult.app >&2
+			scripts/dmg/dmg.sh build/release.noindex/app/Catapult.app build/Catapult.dmg
 			# macOS may notice a new copy only after the end of this script, too late to forget it.
 			rm -r build/release.noindex/{app,unzipped}
-			echo "Ready: build/Catapult.zip"
+			echo "Ready: build/Catapult.zip and build/Catapult.dmg"
 			finished=1
 			exit
 		fi

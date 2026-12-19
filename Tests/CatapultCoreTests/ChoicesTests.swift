@@ -23,9 +23,9 @@ private final class FakeLogin: LoginItem {
 
     @Test func turnsOnOnlyAtTheFirstStart() {
         let settings = Memory()
-        #expect(AutoLaunch.atStart(settings, former: former(settings, [:])) == .turnOn)
+        #expect(AutoLaunch.atStart(settings, former: former(settings, [:]), isOnReadOnlyVolume: false) == .turnOn)
         // After a restart or an update the user decides.
-        for _ in 0..<2 { #expect(AutoLaunch.atStart(settings, former: former(settings, [:])) == .leave) }
+        for _ in 0..<2 { #expect(AutoLaunch.atStart(settings, former: former(settings, [:]), isOnReadOnlyVolume: false) == .leave) }
     }
 
     @Test(arguments: [(true, .turnOn), (false, .leave), (nil, .leaveAndTell)] as [(Bool?, AutoLaunch.Start)])
@@ -33,8 +33,33 @@ private final class FakeLogin: LoginItem {
         let settings = Memory()
         var old: [String: Any] = ["started": true]
         if let wasOn { old["autoLaunch"] = wasOn }
-        #expect(AutoLaunch.atStart(settings, former: former(settings, old)) == start)
-        #expect(AutoLaunch.atStart(settings, former: former(settings, old)) == .leave)
+        #expect(AutoLaunch.atStart(settings, former: former(settings, old), isOnReadOnlyVolume: false) == start)
+        #expect(AutoLaunch.atStart(settings, former: former(settings, old), isOnReadOnlyVolume: false) == .leave)
+    }
+
+    /// Opened from the disk image first, and from Applications later.
+    @Test func waitsUntilItIsInApplications() {
+        let settings = Memory()
+        for _ in 0..<2 { #expect(AutoLaunch.atStart(settings, former: former(settings, [:]), isOnReadOnlyVolume: true) == .leave && settings.values.isEmpty) }
+        #expect(AutoLaunch.atStart(settings, former: former(settings, [:]), isOnReadOnlyVolume: false) == .turnOn)
+        // What the user has decided since stays, also if the image is opened again.
+        for isReadOnly in [true, false] { #expect(AutoLaunch.atStart(settings, former: former(settings, [:]), isOnReadOnlyVolume: isReadOnly) == .leave) }
+    }
+
+    /// A real image: macOS does not call its own system volume read-only.
+    @Test func knowsAReadOnlyVolume() throws {
+        let files = FileManager.default, folder = files.temporaryDirectory.appending(path: "catapult-place-" + UUID().uuidString)
+        let content = folder.appending(path: "content"), place = folder.appending(path: "place"), image = folder.appending(path: "test.dmg")
+        defer { try? files.removeItem(at: folder) }
+        for name in ["content/Some.app", "place"] { try files.createDirectory(at: folder.appending(path: name), withIntermediateDirectories: true) }
+        try run("/usr/bin/hdiutil", "create", "-quiet", "-srcfolder", content.path, "-volname", "CatapultTest", "-format", "UDZO", image.path)
+        try run("/usr/bin/hdiutil", "attach", "-quiet", image.path, "-nobrowse", "-noautoopen", "-readonly", "-mountpoint", place.path)
+        defer { try? run("/usr/bin/hdiutil", "detach", "-quiet", place.path, "-force") }
+        #expect(AutoLaunch.isOnReadOnlyVolume(place.appending(path: "Some.app")))
+        // A folder that may not be written to is something else.
+        let closed = folder.appending(path: "closed")
+        try files.createDirectory(at: closed, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o500])
+        #expect(!AutoLaunch.isOnReadOnlyVolume(closed.appending(path: "Some.app")) && !AutoLaunch.isOnReadOnlyVolume(folder))
     }
 
     @Test func saysWhatMacOSRefuses() {

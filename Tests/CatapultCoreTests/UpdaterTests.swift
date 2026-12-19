@@ -36,17 +36,6 @@ private final class FakeGitHub: URLProtocol {
     }
 }
 
-private func run(_ tool: String, _ arguments: String..., in folder: URL? = nil) throws {
-    let process = Process()
-    process.executableURL = URL(filePath: tool)
-    process.arguments = arguments
-    process.currentDirectoryURL = folder
-    process.standardError = FileHandle.nullDevice
-    try process.run()
-    try end(of: process, tool)
-    #expect(process.terminationStatus == 0, "\(tool)")
-}
-
 private var files: FileManager { .default }
 
 /// Gives a folder in the archive the permissions 0300.
@@ -102,13 +91,17 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
     }
 
     /// `change` gets the app before it is packed.
-    private func makeZip(version: String = "0.2.0", identifier: String = "com.example.catapult", change: (URL) throws -> Void = { _ in }) throws -> Data {
+    private func makeZip(version: String = "0.2.0", identifier: String = "com.example.catapult", hidden: String? = nil, change: (URL) throws -> Void = { _ in }) throws -> Data {
         let source = folder.appending(path: "new"), zip = folder.appending(path: "new.zip")
         try? files.removeItem(at: source)
         let app = source.appending(path: "Catapult.app")
         try makeApp(app, version: version, identifier: identifier)
         try change(app)
         try run("/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", source.path, zip.path)
+        if let hidden {
+            try Data("x".utf8).write(to: source.appending(path: hidden))
+            try run("/usr/bin/zip", "-q", zip.path, hidden, in: source)
+        }
         return try Data(contentsOf: zip)
     }
 
@@ -212,6 +205,7 @@ private func lock(_ name: String, in zip: Data) throws -> Data {
             ("another identifier", other(try makeZip(identifier: "com.example.other")), true),
             ("changed after it was signed", other(try makeZip { try Data("x".utf8).write(to: $0.appending(path: "Contents/more")) }), true),
             ("something next to the app", other(try makeZip { try Data().write(to: $0.deletingLastPathComponent().appending(path: "more")) }), true),
+            ("something hidden next to the app", other(try makeZip(hidden: "._more")), true),
             ("a locked folder", other(try lock("Catapult.app/locked/", in: makeZip {
                 try files.createDirectory(at: $0.appending(path: "locked"), withIntermediateDirectories: true)
                 try Data("x".utf8).write(to: $0.appending(path: "locked/file"))

@@ -20,9 +20,17 @@ public enum AutoLaunch {
         case leaveAndTell
     }
 
+    /// Whether the app lies where it cannot stay: on its disk image, or where macOS puts an app that is opened from
+    /// Downloads. Being allowed to write there would not tell: without an administrator's rights that is not so in
+    /// Applications either.
+    public static func isOnReadOnlyVolume(_ app: URL) -> Bool {
+        (try? app.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true
+    }
+
     /// Turned on at the very first start, and never again: after that the user decides, here or in System Settings.
-    public static func atStart(_ settings: any Settings, former: FormerName) -> Start {
-        guard settings.object(forKey: "started") == nil else { return .leave }
+    /// On a read-only volume nothing is turned on, and the first start is still to come.
+    public static func atStart(_ settings: any Settings, former: FormerName, isOnReadOnlyVolume: Bool) -> Start {
+        guard !isOnReadOnlyVolume, settings.object(forKey: "started") == nil else { return .leave }
         settings.set(true, forKey: "started")
         guard former.isDue else { return .turnOn }
         return switch former.autoLaunch {

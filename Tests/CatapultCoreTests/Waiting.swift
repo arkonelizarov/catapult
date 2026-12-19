@@ -38,3 +38,15 @@ extension SecureChannel {
     func next(_ kind: Kind) async throws -> Data { try await waiting(for: "a message of the kind \(kind)") { try await self.receive(kind) } }
     func reply() async throws -> Reply { try decode(Reply.self, await next(.reply)) }
 }
+
+/// Runs a program of macOS and waits for its end, but not forever.
+func run(_ tool: String, _ arguments: String..., in folder: URL? = nil) throws {
+    let process = Process()
+    process.executableURL = URL(filePath: tool)
+    process.arguments = arguments
+    process.currentDirectoryURL = folder
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    try end(of: process, tool)
+    #expect(process.terminationStatus == 0, "\(tool)")
+}
